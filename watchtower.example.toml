@@ -11,7 +11,6 @@ sensor_interval = 0.5
 # sensor_socket = "/absolute/private/path/sensor.sock"
 # capture_selector = "python3,curl"
 # Opt in to protocol inspection for exact managed destinations.
-# For local capture, use the IP and hostname when both identify the same managed endpoint.
 inspection_endpoints = []
 # Explicitly configured TLS passthrough destinations (host:port regex).
 ignore_hosts = []

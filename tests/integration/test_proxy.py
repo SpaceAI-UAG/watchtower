@@ -253,7 +253,6 @@ def proxy(state, upstream, ipv6_upstream):
     origins = [
         f"127.0.0.1:{http.server_port}",
         f"localhost:{https.server_port}",
-        f"127.0.0.1:{https.server_port}",
     ]
     if ipv6_upstream:
         origins.append(f"[::1]:{ipv6_upstream.server_port}")
@@ -360,6 +359,7 @@ def test_https_http2_credentials_and_private_events(proxy):
         row for row in records if row["event_type"] == "request" and row["model"] == "xai/grok"
     )
     assert event["endpoint"]["provider"] is None
+    assert event["endpoint"]["host"] == "localhost"
     assert event["protocol"] == "openai"
     if mode == "local":
         assert event["process"]["pid"] == os.getpid()

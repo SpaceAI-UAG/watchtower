@@ -9,13 +9,14 @@ from mitmproxy import ctx, http
 
 from watchtower.credentials import Credential, extract
 from watchtower.engine import Engine
-from watchtower.models import ProcessInfo
+from watchtower.models import Endpoint, ProcessInfo
 from watchtower.platforms import process_info
 from watchtower.protocols import endpoint, recognize
 
 
 @dataclass
 class CaptureState:
+    target: Endpoint
     credentials: list[Credential] = field(default_factory=list, repr=False)
     prefix: bytearray = field(default_factory=bytearray, repr=False)
     request_bytes: int = 0
@@ -74,10 +75,22 @@ class Capture:
             return info
         return self.engine.sensor.resolve(client.peername)
 
+    def _target(self, flow: http.HTTPFlow) -> Endpoint:
+        request = flow.request
+        host = request.host
+        sni = flow.client_conn.sni
+        # A redirector may expose the destination IP as request.host. Recover the
+        # configured DNS name only when both TLS and HTTP identify that same host.
+        if request.scheme == "https" and flow.client_conn.tls_established and sni:
+            if request.pretty_host.lower() == sni.lower():
+                host = sni
+        return endpoint(host, request.port, request.scheme)
+
     def requestheaders(self, flow: http.HTTPFlow):
         if flow.request.method == "CONNECT":
             return
-        if not self.engine.config.inspects(flow.request.host, flow.request.port):
+        target = self._target(flow)
+        if not self.engine.config.inspects(target.host, target.port):
             flow.request.stream = True
             return
         if len(self.states) >= self.max_flows:
@@ -90,7 +103,6 @@ class Capture:
             )
             flow.request.stream = True
             return
-        target = endpoint(flow.request.host, flow.request.port, flow.request.scheme)
         path = flow.request.path
         recognition = recognize(path, b"", flow.request.method)
         credentials = (
@@ -102,7 +114,11 @@ class Capture:
             if recognition.protocol
             else []
         )
-        state = CaptureState(credentials=credentials, process=self._process(flow.client_conn))
+        state = CaptureState(
+            target=target,
+            credentials=credentials,
+            process=self._process(flow.client_conn),
+        )
         self.states[flow.id] = state
 
         def stream_request(chunk: bytes):
@@ -144,7 +160,7 @@ class Capture:
             b"" if truncated or encoded else bytes(state.prefix),
             flow.request.method,
         )
-        target = endpoint(flow.request.host, flow.request.port, flow.request.scheme)
+        target = state.target.model_copy()
         event = self.engine.event(
             "request",
             flow_id=flow.id,
@@ -192,7 +208,7 @@ class Capture:
                 "response",
                 flow_id=flow.id,
                 connection_id=flow.client_conn.id,
-                endpoint=endpoint(flow.request.host, flow.request.port, flow.request.scheme),
+                endpoint=state.target,
                 process=state.process,
                 visibility="headers",
                 protocol=recognition.protocol,
