@@ -1,0 +1,17 @@
+[Unit]
+Description=Watchtower AI traffic observer
+After=network.target
+
+[Service]
+Type=simple
+User=REPLACE_USER
+WorkingDirectory=/ABSOLUTE/PATH/watchtower
+ExecStart=/ABSOLUTE/PATH/watchtower/.venv/bin/watchtower --config /ABSOLUTE/PATH/watchtower/watchtower.toml run --mode local
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# Local Capture uses a privileged helper; preauthorize it for a dedicated deployment.
+# Do not apply NoNewPrivileges until capture-helper startup is handled separately.
+
+[Install]
+WantedBy=multi-user.target

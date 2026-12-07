@@ -1,0 +1,17 @@
+# Copy and customize; relative state paths resolve from your working directory.
+state_dir = ".watchtower"
+listen_host = "127.0.0.1"
+listen_port = 8080
+body_limit = 65536
+queue_size = 256
+workers = 4
+validation_timeout = 1.0
+sensor_interval = 0.5
+# validator_socket = "/absolute/private/path/validator.sock"
+# sensor_socket = "/absolute/private/path/sensor.sock"
+# capture_selector = "python3,curl"
+# Opt in to protocol inspection for exact managed destinations.
+# For local capture, use the IP and hostname when both identify the same managed endpoint.
+inspection_endpoints = []
+# Explicitly configured TLS passthrough destinations (host:port regex).
+ignore_hosts = []

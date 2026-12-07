@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.watchtower.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/ABSOLUTE/PATH/watchtower/.venv/bin/watchtower</string>
+    <string>--config</string><string>/ABSOLUTE/PATH/watchtower/watchtower.toml</string>
+    <string>run</string><string>--mode</string><string>local</string>
+  </array>
+  <key>WorkingDirectory</key><string>/ABSOLUTE/PATH/watchtower</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>Umask</key><integer>63</integer>
+</dict>
+</plist>
