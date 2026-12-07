@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from watchtower.config import Config, private_file
 from watchtower.credentials import Credential, Identity, redact
-from watchtower.models import CredentialObservation, Event
+from watchtower.models import CredentialObservation, Event, ValidationResult
 from watchtower.platforms import Sensor
 from watchtower.protocols import endpoint
 from watchtower.validation import ValidationRequest, Validator
@@ -39,8 +39,12 @@ class Engine:
         self.sensor = Sensor(config.sensor_socket, config.sensor_max_connections)
         self.validator = Validator(config.validator_socket, config.validation_timeout)
         self.queue: asyncio.Queue[Job] = asyncio.Queue(config.queue_size)
-        self.tasks: list[asyncio.Task] = []
+        self.validation_queue: asyncio.Queue[Event] = asyncio.Queue(config.queue_size)
+        self.writer_task: asyncio.Task | None = None
+        self.sensor_task: asyncio.Task | None = None
+        self.validation_tasks: list[asyncio.Task] = []
         self.dropped = 0
+        self.validation_dropped = 0
         self.sink_failures = 0
         self._closed = False
 
@@ -79,36 +83,83 @@ class Engine:
             self.dropped += 1
 
     async def start(self):
-        self.tasks = [asyncio.create_task(self._worker()) for _ in range(self.config.workers)]
-        self.tasks.append(asyncio.create_task(self._observe_sockets()))
+        self.writer_task = asyncio.create_task(self._write_observations())
+        self.sensor_task = asyncio.create_task(self._observe_sockets())
+        if self.config.validator_socket is not None:
+            self.validation_tasks = [
+                asyncio.create_task(self._validate_observations())
+                for _ in range(self.config.workers)
+            ]
 
-    async def _worker(self):
+    async def _write_observations(self):
         while True:
             job = await self.queue.get()
             try:
                 event = job.event
-                if job.validate and event.endpoint:
+                if (
+                    job.validate
+                    and self.config.validator_socket is not None
+                    and event.endpoint
+                    and event.credentials
+                ):
+                    if self.validation_queue.full():
+                        self.validation_dropped += 1
+                        reason = "validation_queue_full"
+                    else:
+                        reason = "validation_pending"
+                        self.validation_queue.put_nowait(event)
                     for observation in event.credentials:
-                        request = ValidationRequest(
-                            request_id=event.event_id,
-                            device_id=event.device_id,
-                            endpoint_host=event.endpoint.host,
-                            endpoint_port=event.endpoint.port,
-                            endpoint_scheme=event.endpoint.scheme,
-                            protocol=event.protocol,
-                            operation=event.operation,
-                            process_uid=event.process.uid,
-                            process_executable=event.process.executable,
-                            credential_kind=observation.kind,
-                            credential_fingerprint=observation.fingerprint,
-                        )
-                        observation.validation = await self.validator.validate(request)
-                self.sink.write(event)
-            except (OSError, ValueError, TypeError):
-                self.sink_failures += 1
-                print("watchtower: observation_failed", file=sys.stderr)
+                        observation.validation = ValidationResult(reason=reason)
+                self._write_event(event)
             finally:
                 self.queue.task_done()
+
+    async def _validate_observations(self):
+        while True:
+            event = await self.validation_queue.get()
+            try:
+                target = event.endpoint
+                observations = []
+                for observation in event.credentials:
+                    request = ValidationRequest(
+                        request_id=event.event_id,
+                        device_id=event.device_id,
+                        endpoint_host=target.host,
+                        endpoint_port=target.port,
+                        endpoint_scheme=target.scheme,
+                        protocol=event.protocol,
+                        operation=event.operation,
+                        process_uid=event.process.uid,
+                        process_executable=event.process.executable,
+                        credential_kind=observation.kind,
+                        credential_fingerprint=observation.fingerprint,
+                    )
+                    result = await self.validator.validate(request)
+                    observations.append(observation.model_copy(update={"validation": result}))
+                self._write_event(
+                    self.event(
+                        "validation",
+                        flow_id=event.flow_id,
+                        connection_id=event.connection_id,
+                        endpoint=target,
+                        process=event.process,
+                        protocol=event.protocol,
+                        operation=event.operation,
+                        credentials=observations,
+                    )
+                )
+            except asyncio.CancelledError:
+                self.validation_dropped += 1
+                raise
+            finally:
+                self.validation_queue.task_done()
+
+    def _write_event(self, event: Event):
+        try:
+            self.sink.write(event)
+        except (OSError, ValueError, TypeError):
+            self.sink_failures += 1
+            print("watchtower: observation_failed", file=sys.stderr)
 
     async def _observe_sockets(self):
         previous = set()
@@ -147,22 +198,28 @@ class Engine:
     async def close(self):
         if self._closed:
             return
-        if self.tasks:
-            self.tasks[-1].cancel()  # Stop producer before draining.
-            await asyncio.gather(self.tasks[-1], return_exceptions=True)
+        self._closed = True
+        if self.sensor_task and self.writer_task:
+            self.sensor_task.cancel()
+            await asyncio.gather(self.sensor_task, return_exceptions=True)
+            await self.queue.join()
+            self.writer_task.cancel()
+            await asyncio.gather(self.writer_task, return_exceptions=True)
             try:
                 async with asyncio.timeout(3):
-                    await self.queue.join()
+                    await self.validation_queue.join()
             except TimeoutError:
-                self.dropped += self.queue.qsize()
-            for task in self.tasks[:-1]:
+                self.validation_dropped += self.validation_queue.qsize()
+            for task in self.validation_tasks:
                 task.cancel()
-            await asyncio.gather(*self.tasks[:-1], return_exceptions=True)
-        self._closed = True
-        self.sink.write(
+            await asyncio.gather(*self.validation_tasks, return_exceptions=True)
+        self._write_event(
             self.event(
                 "diagnostic",
-                detail=f"shutdown_dropped={self.dropped};sink_failures={self.sink_failures}",
+                detail=(
+                    f"shutdown_dropped={self.dropped};sink_failures={self.sink_failures};"
+                    f"validation_dropped={self.validation_dropped}"
+                ),
             )
         )
         self.sink.close()

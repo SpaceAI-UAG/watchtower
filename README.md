@@ -20,6 +20,7 @@ uv run ruff format --check src tests
 ```
 
 The tests use disposable local HTTP/HTTPS servers and fake credentials, not provider accounts.
+See the [QA test scenarios](docs/test-scenarios.md) for steps and expected results.
 See [platform coverage](docs/platform-coverage.md) for what has actually been verified.
 
 ## Run locally
@@ -64,16 +65,19 @@ matrix for the tested capture paths and limits.
 Socket discovery polls local inet sockets and can miss short-lived connections.
 On macOS this usually requires a privileged helper; the proxy itself stays unprivileged.
 
-Initialize state as your regular user, then run the metadata-only sensor separately:
+Initialize state as your regular user. Run the privileged sensor from a root-owned
+installation. Create a dedicated root-owned directory for its socket.
 
 ```sh
-sudo .venv/bin/watchtower sensor \
-  --socket "$PWD/.watchtower/sensor.sock" --client-uid "$(id -u)"
+sudo install -d -o root -m 0711 /var/run/watchtower
+sudo /opt/watchtower/.venv/bin/watchtower sensor \
+  --socket /var/run/watchtower/sensor.sock --client-uid "$(id -u)"
 ```
 
-Set `sensor_socket` to that absolute path in your TOML configuration. The sensor parent
-directory must already exist, belong to the client UID, and have mode 0700. Its socket
-has mode 0600. It exposes process/socket metadata, never credentials or process arguments.
+Set `sensor_socket` to that absolute path in your TOML configuration. A privileged
+sensor requires a root-controlled path. Its socket is mode 0600, owned by the configured
+client UID, and the sensor checks the UID of each connection. An unprivileged sensor
+serves its own UID from a private directory. The sensor exposes process and socket metadata.
 Native redirector PID attribution is preferred when available; ambiguous ownership stays unknown.
 
 ## Credential validation
@@ -99,6 +103,8 @@ uv run watchtower --config watchtower.example.toml events --limit 20
 ```
 
 Events correlate requests and responses with `flow_id`; `connection_id` is separate.
+Requests are written immediately. A separate `validation` event carries the validator
+result with the same `flow_id` and credential fingerprint.
 Recognition and visibility are independent: unknown, partial or failed capture never
 means the connection is authorized.
 

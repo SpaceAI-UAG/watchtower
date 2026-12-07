@@ -8,7 +8,7 @@ workers = 4
 validation_timeout = 1.0
 sensor_interval = 0.5
 # validator_socket = "/absolute/private/path/validator.sock"
-# sensor_socket = "/absolute/private/path/sensor.sock"
+# sensor_socket = "/var/run/watchtower/sensor.sock"
 # capture_selector = "python3,curl"
 # Opt in to protocol inspection for exact managed destinations.
 inspection_endpoints = []

@@ -52,7 +52,9 @@ class Event(Record):
     schema_version: Literal[1] = 1
     event_id: str = Field(default_factory=lambda: str(uuid4()))
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    event_type: Literal["request_headers", "request", "response", "connection", "diagnostic"]
+    event_type: Literal[
+        "request_headers", "request", "response", "connection", "diagnostic", "validation"
+    ]
     flow_id: str | None = None
     connection_id: str | None = None
     device_id: str

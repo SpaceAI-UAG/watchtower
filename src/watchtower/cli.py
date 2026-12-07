@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import contextlib
 import importlib.metadata
 import json
 import logging
@@ -118,16 +119,52 @@ async def _run_capture(config: Config, mode: str, selector: str | None):
         await master.run()
     finally:
         try:
-            proxy = master.addons.get("proxyserver")
-            if proxy:
-                await proxy.servers.update([])
+            await _stop_proxy(master, mode)
         finally:
-            await engine.close()
-            loop.set_exception_handler(previous_exception_handler)
-            logging.getLogger().removeHandler(error_output)
-            logging.setLogRecordFactory(previous_factory)
-            for sig in (signal.SIGINT, signal.SIGTERM):
-                loop.remove_signal_handler(sig)
+            try:
+                await engine.close()
+            finally:
+                loop.set_exception_handler(previous_exception_handler)
+                logging.getLogger().removeHandler(error_output)
+                logging.setLogRecordFactory(previous_factory)
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    loop.remove_signal_handler(sig)
+
+
+async def _stop_proxy(master, mode: str):
+    try:
+        proxy = master.addons.get("proxyserver")
+        if proxy:
+            await proxy.servers.update([])
+    finally:
+        if mode == "local" and sys.platform == "linux":
+            await _close_linux_redirector()
+
+
+async def _close_linux_redirector():
+    # mitmproxy 12.3.1 stops interception but caches the Rust server. Close it while
+    # the event loop can still service callbacks from the redirector.
+    from mitmproxy.proxy.mode_servers import LocalRedirectorInstance
+
+    redirector = LocalRedirectorInstance._server
+    if redirector is not None:
+        redirector.close()
+        await redirector.wait_closed()
+        LocalRedirectorInstance._server = None
+    LocalRedirectorInstance._instance = None
+
+
+async def _run_sensor(path: Path, limit: int, client_uid: int):
+    from watchtower.platforms import serve_sensor
+
+    loop = asyncio.get_running_loop()
+    sensor = asyncio.create_task(serve_sensor(path, limit, client_uid))
+    loop.add_signal_handler(signal.SIGTERM, sensor.cancel)
+    try:
+        with contextlib.suppress(asyncio.CancelledError):
+            await sensor
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
 
 
 async def doctor(config: Config) -> dict:
@@ -206,11 +243,9 @@ def main():
 
             asyncio.run(mock_server(args.socket.expanduser().resolve()))
         elif args.command == "sensor":
-            from watchtower.platforms import serve_sensor
-
             asyncio.run(
-                serve_sensor(
-                    args.socket.expanduser().resolve(),
+                _run_sensor(
+                    args.socket.expanduser(),
                     config.sensor_max_connections,
                     args.client_uid,
                 )

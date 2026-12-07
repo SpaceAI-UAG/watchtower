@@ -339,6 +339,15 @@ def wait_events(directory, predicate):
     pytest.fail("expected observation not recorded")
 
 
+def wait_validation(directory, request):
+    def matches(row):
+        return row["event_type"] == "validation" and row["flow_id"] == request["flow_id"]
+
+    return next(
+        row for row in wait_events(directory, lambda rows: any(map(matches, rows))) if matches(row)
+    )
+
+
 def test_https_http2_credentials_and_private_events(proxy):
     client, _, https, directory, log_path, mode = proxy
     response = client.post(
@@ -366,9 +375,11 @@ def test_https_http2_credentials_and_private_events(proxy):
         assert event["process"]["started_at"] is not None
         assert event["process"]["attribution"] in {"native_redirector", "socket_snapshot"}
     assert event["ai_classification"] == "recognized"
-    assert event["credentials"][0]["validation"]["validity"] == "error"
-    assert event["credentials"][0]["validation"]["authorization"] == "unknown"
     assert event["credentials"][0]["fingerprint"].startswith("hmac-sha256:")
+    assert event["credentials"][0]["validation"]["reason"] == "validation_pending"
+    result = wait_validation(directory, event)["credentials"][0]["validation"]
+    assert result["validity"] == "error"
+    assert result["authorization"] == "unknown"
     assert SECRET not in (directory / "events.jsonl").read_text() + log_path.read_text()
     assert PROMPT not in (directory / "events.jsonl").read_text() + log_path.read_text()
     # Authorization and request bodies must reach the upstream unchanged.
@@ -673,8 +684,10 @@ def test_real_proxy_with_fake_validator_faults(proxy, mode, validity, authorizat
             for row in rows
             if row["event_type"] == "request" and row["model"] == f"validator-model-{mode}"
         )
-        assert event["credentials"][0]["validation"]["validity"] == validity
-        assert event["credentials"][0]["validation"]["authorization"] == authorization
+        assert event["credentials"][0]["validation"]["authorization"] == "unknown"
+        result = wait_validation(directory, event)["credentials"][0]["validation"]
+        assert result["validity"] == validity
+        assert result["authorization"] == authorization
         observed = Identity(directory).fingerprint(f"dummy-validator:{mode}")
         assert any(row["credential_fingerprint"] == observed for row in validator.received)
         assert f"dummy-validator:{mode}" not in json.dumps(validator.received)
@@ -706,7 +719,10 @@ def test_slow_validator_does_not_hold_up_network_requests(proxy):
             for row in rows
             if row["event_type"] == "request" and row["model"] == "slow-validator-model"
         )
-        assert event["credentials"][0]["validation"]["reason"] == "validator_timeout"
+        assert event["credentials"][0]["validation"]["reason"] == "validation_pending"
+        assert wait_validation(directory, event)["credentials"][0]["validation"]["reason"] == (
+            "validator_timeout"
+        )
 
 
 def test_unrelated_bearer_is_not_submitted_to_ai_validator(proxy):

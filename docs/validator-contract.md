@@ -54,3 +54,9 @@ Concurrent first observations may generate duplicate validator calls; implement 
 
 The built-in `mock-validator` always returns `unverified/unknown`. It tests integration,
 not actual key validity. An external HTTPS validator can be added behind this local interface.
+
+The JSONL `request` event records the observation first. A credential awaiting a result
+has `validity=unverified`, `authorization=unknown`, and `reason=validation_pending`.
+Read the later `validation` event with the same `flow_id` and credential fingerprint
+for the final result. If the validation queue is full, the request remains recorded with
+`reason=validation_queue_full`. Observation and validation drops are tracked separately.

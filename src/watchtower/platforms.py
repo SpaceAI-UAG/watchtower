@@ -4,6 +4,9 @@ import asyncio
 import json
 import os
 import socket
+import stat
+import struct
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -138,18 +141,61 @@ class Sensor:
         return matches[0] if len(identities) == 1 else ProcessInfo()
 
 
+def _sensor_socket_path(path: Path, owner_uid: int, client_uid: int) -> Path:
+    parent = path.parent.resolve(strict=True)
+    if owner_uid == 0:
+        # Validate root ownership from the filesystem root down. A sticky directory
+        # can contain a root-owned descendant without letting other users move it.
+        for directory in (*reversed(parent.parents), parent):
+            info = directory.lstat()
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != 0
+                or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)
+            ):
+                raise ValueError("sensor_path_not_controlled_by_root")
+        # Search permission lets the selected UID reach the socket. Only root can
+        # list the dedicated directory or change any of its entries.
+        if info.st_mode & 0o066:
+            raise ValueError("sensor_parent_not_private")
+        if client_uid != 0 and info.st_mode & 0o011 != 0o011:
+            raise ValueError("sensor_parent_not_searchable_by_client")
+    else:
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid or client_uid != owner_uid:
+            raise ValueError("sensor_parent_not_owned_by_client")
+        if info.st_mode & 0o077:
+            raise ValueError("sensor_parent_not_private")
+    return parent / path.name
+
+
+def _peer_uid(sock: socket.socket) -> int:
+    if sys.platform == "linux":
+        layout = struct.Struct("iII")
+        _, uid, _ = layout.unpack(
+            sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, layout.size)
+        )
+        return uid
+
+    # macOS getpeereid returns the effective UID from the kernel's Unix socket credentials.
+    import ctypes
+
+    getpeereid = ctypes.CDLL(None, use_errno=True).getpeereid
+    uid = ctypes.c_uint()
+    gid = ctypes.c_uint()
+    if getpeereid(sock.fileno(), ctypes.byref(uid), ctypes.byref(gid)):
+        raise OSError(ctypes.get_errno(), "sensor_peer_credentials_unavailable")
+    return uid.value
+
+
 async def serve_sensor(path: Path, limit: int, client_uid: int) -> None:  # noqa: ASYNC240
-    parent = path.parent
-    info = parent.lstat()
-    if parent.is_symlink() or not parent.is_dir() or info.st_uid != client_uid:
-        raise ValueError("sensor_parent_not_owned_by_client")
-    if info.st_mode & 0o077:
-        raise ValueError("sensor_parent_not_private")
-    if path.exists() or path.is_symlink():
-        raise ValueError("socket_already_exists")
+    owner_uid = os.geteuid()
+    path = _sensor_socket_path(path, owner_uid, client_uid)
 
     async def handle(reader, writer):
         try:
+            if _peer_uid(writer.get_extra_info("socket")) != client_uid:
+                return
             async with asyncio.timeout(3):
                 request = json.loads(await reader.readline())
                 if request != {"schema_version": 1, "operation": "snapshot"}:
@@ -171,12 +217,13 @@ async def serve_sensor(path: Path, limit: int, client_uid: int) -> None:  # noqa
         finally:
             writer.close()
 
-    server = await asyncio.start_unix_server(handle, path, limit=1024)
-    path.chmod(0o600)
-    if os.getuid() == 0:
-        os.chown(path, client_uid, -1)
-    try:
-        async with server:
-            await server.serve_forever()
-    finally:
-        path.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        try:
+            path.chmod(0o600)
+            if owner_uid == 0:
+                os.chown(path, client_uid, -1, follow_symlinks=False)
+            async with await asyncio.start_unix_server(handle, sock=listener, limit=1024) as server:
+                await server.serve_forever()
+        finally:
+            path.unlink(missing_ok=True)

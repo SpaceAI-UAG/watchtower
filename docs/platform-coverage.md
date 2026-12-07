@@ -5,20 +5,29 @@ prove transparent system capture.
 
 | Capability | macOS | Linux |
 | --- | --- | --- |
-| Explicit HTTP/HTTPS proxy | Passed on Apple Silicon | Passed on Ubuntu ARM64 |
-| HTTP/2 multiplexing | 200 simulated requests passed | 200 in explicit mode and 1,000 in native mode |
+| Explicit HTTP/HTTPS proxy | Passed on Apple Silicon | Passed on Ubuntu ARM64 and x86_64 |
+| HTTP/2 multiplexing | 200 simulated requests passed | 2,000 requests in native mode on ARM64 and x86_64 |
 | SSE passthrough and stream cancellation | Passed in explicit mode | Passed in both modes |
-| Native Local Capture and client PID | macOS extension awaiting activation | Passed in the Ubuntu 26.04 ARM64 VM |
+| Native Local Capture and client PID | macOS extension awaiting activation | Passed on Ubuntu 26.04 ARM64 and x86_64 |
 | IPv4 loopback | Passed in explicit mode | Passed in both modes |
 | IPv6 loopback | Passed in explicit mode | Passed in explicit mode. Native redirector timed out in the VM. |
-| Direct request after native capture stops | Pending OS probe | Passed |
+| Direct request after native capture stops | Pending OS probe | Passed on ARM64 and x86_64 |
 | Socket discovery as regular user | Access denied on development Mac | Same-user PID verified |
-| Root metadata sensor | Pending privileged probe | Pending privileged probe |
+| Root metadata sensor | Pending privileged probe | Allowed and denied client UIDs and SIGTERM cleanup verified on x86_64 |
 
 Run `uv run pytest -q` for unit and real explicit-proxy tests.
 Run `sh scripts/check-linux.sh` for tests in a Linux container.
 Run `sh scripts/probe-local.sh` on each actual target OS to redirect only the test PID.
 See [Linux VM setup](linux-vm.md) for the actual test environment and rerun commands.
+
+On the x86_64 stand, selecting classic sudo for the test process allowed native
+capture to start. The earlier BTF warning occurred alongside a startup failure
+caused by sudo-rs output. The same build passed its native tests with classic sudo.
+
+Native process selection is applied asynchronously. An immediate first connection
+after `capture_ready` bypassed observation in a repeated x86_64 restart test.
+The lifecycle tests confirm an observed control request before checking active
+capture and shutdown. Treat the startup interval as a remaining coverage gap.
 
 Linux container tests exercise Linux userspace and actual sockets. They do not prove
 host-wide eBPF capture: a Docker Desktop container has a separate network namespace.

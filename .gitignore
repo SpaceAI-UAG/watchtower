@@ -9,6 +9,7 @@ build/
 *.egg-info/
 .watchtower/
 .env
+.stand_env
 watchtower.toml
 events.jsonl
 identity.json

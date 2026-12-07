@@ -1,10 +1,13 @@
+import asyncio
 import json
 
 from mitmproxy import connection, http
 
 from watchtower.capture import Capture
+from watchtower.credentials import Credential
 from watchtower.engine import Engine
-from watchtower.models import ProcessInfo
+from watchtower.events import read_events
+from watchtower.models import Endpoint, ProcessInfo, ValidationResult
 
 
 class StandaloneCapture(Capture):
@@ -102,6 +105,64 @@ async def test_overflow_is_counted_and_recorded(config):
     assert engine.dropped == 1
     await engine.close()
     assert "shutdown_dropped=1" in config.event_file.read_text()
+
+
+async def test_saturated_validator_preserves_request_and_connection_events(config, monkeypatch):
+    config.queue_size = 1
+    config.workers = 1
+    config.validator_socket = config.state_dir / "validator.sock"
+    engine = Engine(config)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_validation(request):
+        started.set()
+        await release.wait()
+        return ValidationResult(validity="valid", authorization="allowed")
+
+    async def idle_sensor():
+        await asyncio.Future()
+
+    monkeypatch.setattr(engine.validator, "validate", slow_validation)
+    monkeypatch.setattr(engine.sensor, "refresh", idle_sensor)
+    credential = Credential("bearer", "header:authorization", "dummy-queued-key")
+    target = Endpoint(host="custom.test", port=443)
+
+    async def submit_request(flow_id):
+        engine.submit(
+            engine.event("request", flow_id=flow_id, endpoint=target), [credential], validate=True
+        )
+        await asyncio.wait_for(engine.queue.join(), 1)
+
+    await engine.start()
+    try:
+        await submit_request("inflight")
+        await asyncio.wait_for(started.wait(), 1)
+        await submit_request("queued")
+        await submit_request("overflow")
+        engine.submit(engine.event("connection", connection_id="unrelated"))
+        await asyncio.wait_for(engine.queue.join(), 1)
+        rows = list(read_events(config.event_file))
+        requests = [row for row in rows if row["event_type"] == "request"]
+        assert [row["flow_id"] for row in requests] == ["inflight", "queued", "overflow"]
+        assert [row["credentials"][0]["validation"]["reason"] for row in requests] == [
+            "validation_pending",
+            "validation_pending",
+            "validation_queue_full",
+        ]
+        assert any(row["connection_id"] == "unrelated" for row in rows)
+        assert all(row["event_type"] != "validation" for row in rows)
+    finally:
+        release.set()
+        await engine.close()
+
+    rows = list(read_events(config.event_file))
+    assert [row["flow_id"] for row in rows if row["event_type"] == "validation"] == [
+        "inflight",
+        "queued",
+    ]
+    assert "shutdown_dropped=0" in rows[-1]["detail"]
+    assert "validation_dropped=1" in rows[-1]["detail"]
 
 
 async def test_native_redirector_metadata_does_not_request_wireguard_only_keys(config, monkeypatch):
