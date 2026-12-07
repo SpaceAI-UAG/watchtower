@@ -6,7 +6,7 @@ prove transparent system capture.
 | Capability | macOS | Linux |
 | --- | --- | --- |
 | Explicit HTTP/HTTPS proxy | Passed on Apple Silicon | Passed on Ubuntu ARM64 |
-| HTTP/2 multiplexing | 200 simulated requests passed | 200 simulated requests passed in both modes |
+| HTTP/2 multiplexing | 200 simulated requests passed | 200 in explicit mode and 1,000 in native mode |
 | SSE passthrough and stream cancellation | Passed in explicit mode | Passed in both modes |
 | Native Local Capture and client PID | macOS extension awaiting activation | Passed in the Ubuntu 26.04 ARM64 VM |
 | IPv4 loopback | Passed in explicit mode | Passed in both modes |
