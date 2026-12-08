@@ -34,6 +34,10 @@ The observation writer and validator use independent bounded queues. The writer 
 requests before asynchronous validation completes. A later `validation` event carries
 the result for the same flow and fingerprint. Validation backlog can skip checks while
 observations continue. Counters for both queues are reported at shutdown.
+The socket-snapshot producer awaits space in the observation queue, so a snapshot
+larger than queue capacity is published without dropping its tail. This backpressure
+applies to the background sampler. Live traffic hooks remain non-blocking and count
+overflows when incoming traffic exceeds writer capacity.
 
 Only platform helpers need elevated access. macOS uses the signed mitmproxy Network
 Extension; Linux Local Capture uses its eBPF redirector. Watchtower pins the mitmproxy

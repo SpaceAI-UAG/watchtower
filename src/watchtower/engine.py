@@ -207,14 +207,18 @@ class Engine:
                 event.capture_source = "socket_snapshot"
                 if target.provider:
                     event.ai_classification = "suspected"
-                self.submit(event)
+                # This background producer can wait for the bounded writer queue.
+                # Publishing a whole snapshot with put_nowait drops its own tail.
+                await self.queue.put(Job(event))
             previous = current
             if self.sensor.issue != last_issue and self.sensor.issue:
-                self.submit(
-                    self.event(
-                        "diagnostic",
-                        capture_issue=self.sensor.issue,
-                        detail="socket_discovery_degraded",
+                await self.queue.put(
+                    Job(
+                        self.event(
+                            "diagnostic",
+                            capture_issue=self.sensor.issue,
+                            detail="socket_discovery_degraded",
+                        )
                     )
                 )
             last_issue = self.sensor.issue
