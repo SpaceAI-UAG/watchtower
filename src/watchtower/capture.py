@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from mitmproxy import ctx, http
 
-from watchtower.credentials import Credential, extract
+from watchtower.credentials import extract
 from watchtower.engine import Engine
 from watchtower.models import Endpoint, ProcessInfo
 from watchtower.platforms import process_info
@@ -17,11 +17,11 @@ from watchtower.protocols import endpoint, recognize
 @dataclass
 class CaptureState:
     target: Endpoint
-    credentials: list[Credential] = field(default_factory=list, repr=False)
     prefix: bytearray = field(default_factory=bytearray, repr=False)
     request_bytes: int = 0
     response_bytes: int = 0
     process: ProcessInfo = field(default_factory=ProcessInfo)
+    ai_recognized: bool = False
 
 
 class Capture:
@@ -105,18 +105,8 @@ class Capture:
             return
         path = flow.request.path
         recognition = recognize(path, b"", flow.request.method)
-        credentials = (
-            extract(
-                list(flow.request.headers.items(multi=True)),
-                urlsplit(path).query,
-                google_api=recognition.protocol == "gemini",
-            )
-            if recognition.protocol
-            else []
-        )
         state = CaptureState(
             target=target,
-            credentials=credentials,
             process=self._process(flow.client_conn),
         )
         self.states[flow.id] = state
@@ -129,21 +119,23 @@ class Capture:
             return chunk
 
         flow.request.stream = stream_request
-        self.engine.submit(
-            self.engine.event(
-                "request_headers",
-                flow_id=flow.id,
-                connection_id=flow.client_conn.id,
-                endpoint=target,
-                process=state.process,
-                visibility="headers",
-                protocol=recognition.protocol,
-                operation=recognition.operation,
-                ai_classification="suspected"
-                if recognition.protocol or target.provider
-                else "unknown",
-            ),
+        event = self.engine.event(
+            "request_headers",
+            flow_id=flow.id,
+            connection_id=flow.client_conn.id,
+            endpoint=target,
+            process=state.process,
+            visibility="headers",
+            protocol=recognition.protocol,
+            operation=recognition.operation,
+            ai_classification="suspected" if recognition.protocol or target.provider else "unknown",
         )
+        if self.engine.config.inspection_scope == "all":
+            event.visibility = "metadata"
+            event.protocol = None
+            event.operation = None
+            event.ai_classification = "unknown"
+        self.engine.submit(event)
 
     def request(self, flow: http.HTTPFlow):
         state = self.states.get(flow.id)
@@ -160,6 +152,7 @@ class Capture:
             b"" if truncated or encoded else bytes(state.prefix),
             flow.request.method,
         )
+        state.ai_recognized = recognition.recognized
         target = state.target.model_copy()
         event = self.engine.event(
             "request",
@@ -178,13 +171,20 @@ class Capture:
             if recognition.recognized
             else ("suspected" if recognition.protocol or target.provider else "unknown"),
         )
-        self.engine.submit(
-            event,
-            state.credentials,
-            validate=bool(recognition.protocol),
-        )
+        credentials = []
+        if self.engine.config.inspection_scope == "all" and not recognition.recognized:
+            event.visibility = "metadata"
+            event.protocol = None
+            event.operation = None
+            event.model = None
+        elif recognition.protocol:
+            credentials = extract(
+                list(flow.request.headers.items(multi=True)),
+                urlsplit(flow.request.path).query,
+                google_api=recognition.protocol == "gemini",
+            )
+        self.engine.submit(event, credentials, validate=bool(credentials))
         state.prefix.clear()
-        state.credentials.clear()
 
     def responseheaders(self, flow: http.HTTPFlow):
         state = self.states.get(flow.id)
@@ -203,21 +203,24 @@ class Capture:
         if state is None:
             return
         recognition = recognize(flow.request.path, b"", flow.request.method)
-        self.engine.submit(
-            self.engine.event(
-                "response",
-                flow_id=flow.id,
-                connection_id=flow.client_conn.id,
-                endpoint=state.target,
-                process=state.process,
-                visibility="headers",
-                protocol=recognition.protocol,
-                operation=recognition.operation,
-                status_code=flow.response.status_code,
-                response_bytes=state.response_bytes,
-                response_streamed=True,
-            ),
+        event = self.engine.event(
+            "response",
+            flow_id=flow.id,
+            connection_id=flow.client_conn.id,
+            endpoint=state.target,
+            process=state.process,
+            visibility="headers",
+            protocol=recognition.protocol,
+            operation=recognition.operation,
+            status_code=flow.response.status_code,
+            response_bytes=state.response_bytes,
+            response_streamed=True,
         )
+        if self.engine.config.inspection_scope == "all" and not state.ai_recognized:
+            event.visibility = "metadata"
+            event.protocol = None
+            event.operation = None
+        self.engine.submit(event)
 
     def error(self, flow: http.HTTPFlow):
         state = self.states.pop(flow.id, None)

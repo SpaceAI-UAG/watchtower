@@ -1,0 +1,365 @@
+--- a/mitmproxy-linux-ebpf/src/main.rs
++++ b/mitmproxy-linux-ebpf/src/main.rs
+@@ -2,21 +2,30 @@
+ #![no_main]
+ 
+ use aya_ebpf::EbpfContext;
+-use aya_ebpf::macros::{cgroup_sock, map};
++use aya_ebpf::macros::{cgroup_sock, cgroup_sock_addr, map};
+ use aya_ebpf::maps::Array;
+-use aya_ebpf::programs::SockContext;
++use aya_ebpf::programs::{SockContext, SockAddrContext};
+ use aya_log_ebpf::debug;
++use aya_ebpf::bindings::bpf_sock_tuple;
++use aya_ebpf::helpers::{bpf_setsockopt, bpf_sk_lookup_tcp, bpf_sk_release};
++use core::ffi::c_void;
+ use mitmproxy_linux_ebpf_common::{Action, INTERCEPT_CONF_LEN};
+ 
+ #[unsafe(no_mangle)]
+ static INTERFACE_ID: u32 = 0;
++
++#[unsafe(no_mangle)]
++static INTERFACE_NAME: [u8; 16] = [0; 16];
++
++#[unsafe(no_mangle)]
++static LOOPBACK_ALIAS: [u32; 4] = [0; 4];
+ 
+ #[map]
+ static INTERCEPT_CONF: Array<Action> = Array::with_max_entries(INTERCEPT_CONF_LEN, 0);
+ 
+ #[cgroup_sock(sock_create)]
+ pub fn cgroup_sock_create(ctx: SockContext) -> i32 {
+-    if should_intercept(&ctx) {
++    if unsafe { (*ctx.sock).protocol } == 17 && should_intercept(&ctx) {
+         debug!(&ctx, "intercepting in sock_create");
+         let interface_id = unsafe { core::ptr::read_volatile(&INTERFACE_ID) };
+         unsafe {
+@@ -26,7 +35,106 @@
+     1
+ }
+ 
+-pub fn should_intercept(ctx: &SockContext) -> bool {
++// Only outgoing TCP connections are bound to the tunnel. A listening socket
++// must remain reachable through its real interface, even when created later.
++#[cgroup_sock_addr(connect4)]
++pub fn connect4(ctx: SockAddrContext) -> i32 {
++    bind_tcp::<false>(&ctx);
++    1
++}
++
++#[cgroup_sock_addr(connect6)]
++pub fn connect6(ctx: SockAddrContext) -> i32 {
++    if bind_tcp::<true>(&ctx) {
++        unsafe {
++            let address = (*ctx.sock_addr).user_ip6;
++            if address == [0, 0, 0, 1_u32.to_be()] {
++                (*ctx.sock_addr).user_ip6 = core::ptr::read_volatile(&LOOPBACK_ALIAS);
++            }
++        }
++    }
++    1
++}
++
++#[cgroup_sock_addr(getpeername6)]
++pub fn getpeername6(ctx: SockAddrContext) -> i32 {
++    unsafe {
++        let address = (*ctx.sock_addr).user_ip6;
++        let alias = core::ptr::read_volatile(&LOOPBACK_ALIAS);
++        if address == alias {
++            (*ctx.sock_addr).user_ip6 = [0, 0, 0, 1_u32.to_be()];
++        }
++    }
++    1
++}
++
++fn bind_tcp<const IPV6: bool>(ctx: &SockAddrContext) -> bool {
++    if unsafe { (*ctx.sock_addr).protocol } != 6 || !should_intercept(ctx) {
++        return false;
++    }
++    if !loopback_listener_exists::<IPV6>(ctx) {
++        return false;
++    }
++    let name = unsafe { core::ptr::read_volatile(&INTERFACE_NAME) };
++    let result = unsafe {
++        bpf_setsockopt(ctx.as_ptr(), 1, 25, name.as_ptr() as *mut c_void, name.len() as i32)
++    };
++    result == 0
++}
++
++// Preserve the kernel's connection refusal when a loopback destination has no
++// listener. Otherwise our network stack would accept the TCP handshake first,
++// stopping clients from trying another localhost address (Happy Eyeballs).
++fn loopback_listener_exists<const IPV6: bool>(ctx: &SockAddrContext) -> bool {
++    let mut tuple: bpf_sock_tuple = unsafe { core::mem::zeroed() };
++    let tuple_size;
++    unsafe {
++        let address = &*ctx.sock_addr;
++        // SockAddr context fields require 32-bit loads. IPv4 programs cannot
++        // access IPv6 fields at all, so specialize this function for each hook.
++        let port = core::ptr::read_volatile(&address.user_port) as u16;
++        if IPV6 {
++            let ip = [
++                core::ptr::read_volatile(&address.user_ip6[0]),
++                core::ptr::read_volatile(&address.user_ip6[1]),
++                core::ptr::read_volatile(&address.user_ip6[2]),
++                core::ptr::read_volatile(&address.user_ip6[3]),
++            ];
++            if ip == [0, 0, 0, 1_u32.to_be()] {
++                tuple.__bindgen_anon_1.ipv6.daddr = ip;
++                tuple.__bindgen_anon_1.ipv6.dport = port;
++                tuple_size = core::mem::size_of_val(&tuple.__bindgen_anon_1.ipv6);
++            } else if ip[..3] == [0, 0, 0xffff_u32.to_be()]
++                && u32::from_be(ip[3]) >> 24 == 127
++            {
++                tuple.__bindgen_anon_1.ipv4.daddr = ip[3];
++                tuple.__bindgen_anon_1.ipv4.dport = port;
++                tuple_size = core::mem::size_of_val(&tuple.__bindgen_anon_1.ipv4);
++            } else {
++                return true;
++            }
++        } else {
++            let ip = core::ptr::read_volatile(&address.user_ip4);
++            if u32::from_be(ip) >> 24 != 127 {
++                return true;
++            }
++            tuple.__bindgen_anon_1.ipv4.daddr = ip;
++            tuple.__bindgen_anon_1.ipv4.dport = port;
++            tuple_size = core::mem::size_of_val(&tuple.__bindgen_anon_1.ipv4);
++        }
++        // BPF_F_CURRENT_NETNS (-1): lookup belongs to the connecting socket's
++        // network namespace, rather than a userspace cache or the helper's netns.
++        let socket = bpf_sk_lookup_tcp(ctx.as_ptr(), &mut tuple, tuple_size as u32, u64::MAX, 0);
++        if socket.is_null() {
++            return false;
++        }
++        let listening = (*socket).state == 10; // TCP_LISTEN
++        bpf_sk_release(socket.cast());
++        listening
++    }
++}
++
++pub fn should_intercept<T: EbpfContext>(ctx: &T) -> bool {
+     let command = ctx.command().ok();
+     let pid = ctx.tgid();
+ 
+--- a/mitmproxy-linux/src/main2.rs
++++ b/mitmproxy-linux/src/main2.rs
+@@ -3,7 +3,7 @@
+ use anyhow::anyhow;
+ use aya::Btf;
+ use aya::maps::Array;
+-use aya::programs::{CgroupSock, links::CgroupAttachMode};
++use aya::programs::{CgroupSock, CgroupSockAddr, links::CgroupAttachMode};
+ use aya::{Ebpf, EbpfLoader};
+ use log::{debug, error, info, warn};
+ use mitmproxy::ipc::FromProxy;
+@@ -15,7 +15,9 @@
+ use prost::Message;
+ use prost::bytes::{Bytes, BytesMut};
+ use std::fs::Permissions;
+-use std::net::Ipv6Addr;
++use std::net::{IpAddr, Ipv6Addr};
++use std::io::Read;
++use internet_packet::{InternetPacket, TransportProtocol};
+ use std::os::unix::fs::PermissionsExt;
+ use std::path::PathBuf;
+ use std::{fs, iter};
+@@ -35,16 +37,21 @@
+ unsafe impl aya::Pod for ActionWrapper {}
+ 
+ const BPF_PROG: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/mitmproxy-linux"));
+-const BPF_HASH: [u8; 20] = const_sha1::sha1(BPF_PROG).as_bytes();
+-
+-fn load_bpf(device_index: u32) -> Result<Ebpf> {
++
++fn load_bpf(device_index: u32, interface_name: [u8; 16], alias: Ipv6Addr) -> Result<Ebpf> {
+     debug!(
+         "Loading BPF program ({:x})...",
+-        Bytes::from_static(&BPF_HASH)
++        Bytes::copy_from_slice(&const_sha1::sha1(BPF_PROG).as_bytes())
+     );
++    let bytes = alias.octets();
++    let alias_words: [u32; 4] = std::array::from_fn(|i| {
++        u32::from_ne_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
++    });
+     let mut ebpf = EbpfLoader::new()
+         .btf(Btf::from_sys_fs().ok().as_ref())
+         .override_global("INTERFACE_ID", &device_index, true)
++        .override_global("INTERFACE_NAME", &interface_name, true)
++        .override_global("LOOPBACK_ALIAS", &alias_words, true)
+         .load(BPF_PROG)
+         .context("failed to load eBPF program")?;
+     let logger = aya_log::EbpfLogger::init(&mut ebpf);
+@@ -64,7 +71,41 @@
+         .context("failed to load cgroup_sock_create program")?;
+     prog.attach(&cgroup, CgroupAttachMode::Single)
+         .context("failed to attach cgroup_sock_create program")?;
++    for name in ["connect4", "connect6", "getpeername6"] {
++        let program: &mut CgroupSockAddr = ebpf.program_mut(name)
++            .with_context(|| format!("missing {name} program"))?.try_into()?;
++        program.load().with_context(|| format!("failed to load {name}"))?;
++        program.attach(&cgroup, CgroupAttachMode::Single)
++            .with_context(|| format!("failed to attach {name}"))?;
++    }
+     Ok(ebpf)
++}
++
++// Linux rejects packets sourced from ::1 on a non-loopback TUN interface.
++// A private per-instance alias exists only on the kernel side of the tunnel.
++// Restore ::1 before handing packets to mitmproxy's normal network stack.
++fn rewrite_loopback(data: Bytes, alias: Ipv6Addr, to_proxy: bool) -> Bytes {
++    if data.len() < 40 || data[0] >> 4 != 6 {
++        return data;
++    }
++    let range = if to_proxy { 24..40 } else { 8..24 };
++    let expected = if to_proxy { alias } else { Ipv6Addr::LOCALHOST };
++    if data[range] != expected.octets() {
++        return data;
++    }
++    let Ok(mut packet) = InternetPacket::try_from(data.to_vec()) else {
++        return data;
++    };
++    if packet.protocol() != TransportProtocol::Tcp {
++        return data;
++    }
++    if to_proxy {
++        packet.set_dst_ip(IpAddr::V6(Ipv6Addr::LOCALHOST));
++    } else {
++        packet.set_src_ip(IpAddr::V6(alias));
++    }
++    packet.recalculate_tcp_checksum();
++    Bytes::from(packet.inner())
+ }
+ 
+ #[tokio::main]
+@@ -86,6 +127,12 @@
+ 
+     debug!("Creating tun device...");
+     let (mut device, name) = create_tun_device(None)?;
++    let mut interface_name = [0_u8; 16];
++    interface_name[..name.len()].copy_from_slice(name.as_bytes());
++    let mut alias_bytes = [0_u8; 16];
++    fs::File::open("/dev/urandom")?.read_exact(&mut alias_bytes)?;
++    alias_bytes[0] = 0xfd;
++    let loopback_alias = Ipv6Addr::from(alias_bytes);
+     let device_index = device
+         .tun_index()
+         .context("failed to get tun device index")? as u32;
+@@ -107,13 +154,12 @@
+         .with_context(|| format!("failed to connect to {}", mitmproxy_addr.display()))?;
+     fs::set_permissions(&mitmproxy_addr, Permissions::from_mode(0o777))?;
+     fs::set_permissions(&redirector_addr, Permissions::from_mode(0o777))?;
+-    println!("{}", redirector_addr.to_string_lossy());
+ 
+     let mut main_loop = tokio::spawn(async move {
+         let mut ipc_buf = Vec::with_capacity(IPC_BUF_SIZE);
+         let mut dev_buf = BytesMut::with_capacity(IPC_BUF_SIZE);
+ 
+-        let mut ebpf = load_bpf(device_index).context("eBPF initialization failed")?;
++        let mut ebpf = load_bpf(device_index, interface_name, loopback_alias).context("eBPF initialization failed")?;
+         debug!("Getting INTERCEPT_CONF map...");
+         let mut intercept_conf = {
+             let map = ebpf
+@@ -122,6 +168,19 @@
+             Array::<_, ActionWrapper>::try_from(map)
+                 .context("Cannot cast INTERCEPT_CONF to Array")?
+         };
++
++        // The parent must receive readiness only after its initial process filter
++        // is installed. Later changes continue to use the normal IPC protocol.
++        if let Ok(initial) = std::env::var("WATCHTOWER_NATIVE_SELECTOR") {
++            for (index, action) in initial.split(',').map(Action::from)
++                .chain(iter::once(Action::None))
++                .take(INTERCEPT_CONF_LEN as usize).enumerate()
++            {
++                intercept_conf.set(index as u32, ActionWrapper(action), 0)
++                    .context("failed to initialize process selection")?;
++            }
++        }
++        println!("{}", redirector_addr.to_string_lossy());
+ 
+         loop {
+             ipc_buf.clear();
+@@ -137,7 +196,8 @@
+                             match message {
+                                 from_proxy::Message::Packet(packet) => {
+                                     // debug!("Forwarding Packet to device: {}", packet.data.len());
+-                                    device.send(&packet.data).await.context("failed to send packet")?;
++                                    let data = rewrite_loopback(packet.data, loopback_alias, false);
++                                    device.send(&data).await.context("failed to send packet")?;
+                                 }
+                                 from_proxy::Message::InterceptConf(conf) => {
+                                     debug!("Updating ebpf intercept conf: {conf:?}");
+@@ -167,7 +227,7 @@
+                     r.context("TUN read() failed")?;
+ 
+                     let packet = PacketWithMeta {
+-                        data: dev_buf.split().freeze(),
++                        data: rewrite_loopback(dev_buf.split().freeze(), loopback_alias, true),
+                         tunnel_info: None,
+                     };
+ 
+@@ -308,9 +368,50 @@
+ mod tests {
+     use super::*;
+ 
++    fn tcp_packet(source: Ipv6Addr, destination: Ipv6Addr) -> Bytes {
++        let mut data = vec![0_u8; 60];
++        data[0] = 0x60;
++        data[4..6].copy_from_slice(&20_u16.to_be_bytes());
++        data[6] = 6;
++        data[7] = 64;
++        data[8..24].copy_from_slice(&source.octets());
++        data[24..40].copy_from_slice(&destination.octets());
++        data[40..42].copy_from_slice(&12345_u16.to_be_bytes());
++        data[42..44].copy_from_slice(&8080_u16.to_be_bytes());
++        data[52] = 0x50;
++        let mut packet = InternetPacket::try_from(data).unwrap();
++        packet.recalculate_tcp_checksum();
++        Bytes::from(packet.inner())
++    }
++
++    #[test]
++    fn loopback_alias_restores_address_and_checksum_in_both_directions() {
++        let alias: Ipv6Addr = "fd01:2345::1234".parse().unwrap();
++        let client: Ipv6Addr = "fe80::abcd".parse().unwrap();
++        let original = tcp_packet(client, alias);
++        assert_eq!(rewrite_loopback(original, alias, true),
++                   tcp_packet(client, Ipv6Addr::LOCALHOST));
++        let response = tcp_packet(Ipv6Addr::LOCALHOST, client);
++        assert_eq!(rewrite_loopback(response, alias, false), tcp_packet(alias, client));
++    }
++
++    #[test]
++    fn unrelated_and_malformed_packets_remain_unchanged() {
++        let alias: Ipv6Addr = "fd01::1".parse().unwrap();
++        let other: Ipv6Addr = "2001:db8::1".parse().unwrap();
++        let tcp = tcp_packet(other, other);
++        assert_eq!(rewrite_loopback(tcp.clone(), alias, true), tcp);
++        let truncated = Bytes::from_static(&[0x60, 0, 0]);
++        assert_eq!(rewrite_loopback(truncated.clone(), alias, true), truncated);
++        let mut udp = tcp_packet(other, alias).to_vec();
++        udp[6] = 17;
++        let udp = Bytes::from(udp);
++        assert_eq!(rewrite_loopback(udp.clone(), alias, true), udp);
++    }
++
+     #[cfg_attr(not(feature = "root-tests"), ignore)]
+     #[tokio::test]
+     async fn bpf_load() {
+-        load_bpf(0).unwrap();
+-    }
+-}
++        load_bpf(0, [0; 16], Ipv6Addr::LOCALHOST).unwrap();
++    }
++}
+--- a/mitmproxy-linux/build.rs
++++ b/mitmproxy-linux/build.rs
+@@ -31,5 +31,6 @@
+             .as_str(),
+         ..Default::default()
+     };
+-    aya_build::build_ebpf([ebpf_package], Toolchain::default())
++    let toolchain = std::env::var("RUSTUP_TOOLCHAIN").unwrap_or_else(|_| "nightly".into());
++    aya_build::build_ebpf([ebpf_package], Toolchain::Custom(&toolchain))
+ }

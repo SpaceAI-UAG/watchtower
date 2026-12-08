@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 guest_dir="$(limactl shell watchtower printenv HOME)/watchtower"
 limactl shell watchtower mkdir -p "$guest_dir"
-limactl copy -r src tests docs deploy scripts pyproject.toml uv.lock .python-version README.md watchtower.example.toml "watchtower:$guest_dir/"
+limactl copy -r src native tests docs deploy scripts pyproject.toml uv.lock .python-version README.md watchtower.example.toml "watchtower:$guest_dir/"
 limactl shell watchtower bash -lc '
   set -eu
   cd "$HOME/watchtower"

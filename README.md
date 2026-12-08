@@ -8,6 +8,28 @@ OpenRouter and other gateways, custom base URLs, and local HTTP model servers.
 The initial protocol adapters cover OpenAI-compatible Chat Completions, Responses and
 Embeddings, Anthropic Messages, Gemini generation, and Ollama chat/generate/embed.
 
+## How capture works
+
+System capture redirects connections to a local mitmproxy instance. Watchtower's
+Python adapter then classifies HTTP requests at the application layer (L7).
+
+| Component | Role |
+| --- | --- |
+| Linux Local Capture | A privileged eBPF helper redirects connections from selected processes. |
+| macOS Local Capture | The signed mitmproxy Network Extension redirects application traffic after OS activation. |
+| Explicit proxy | Applications send requests through the configured local proxy address. |
+| HTTP adapter | mitmproxy handles HTTP and TLS, then Watchtower examines API paths, headers and bounded JSON bodies. |
+| Process sensor | Socket ownership and native process metadata attribute connections to a PID, UID and executable. |
+
+```text
+application -> system redirector or explicit proxy -> mitmproxy -> API recognition
+                                                                    |
+                                            request event <- key HMAC -> validator
+```
+
+HTTPS inspection requires the application's trust in the generated Watchtower CA.
+Process selection, destination scope and API recognition each determine observation coverage.
+
 ## Install and test
 
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
@@ -32,9 +54,8 @@ uv run watchtower --config watchtower.example.toml run --mode explicit
 ```
 
 Explicit mode listens on `127.0.0.1:8080`. Configure a test client to use that proxy.
-Set `inspection_endpoints` to exact managed destinations in `host:port` format.
-For example, use `inspection_endpoints = ["example.com:443"]` to inspect HTTPS to the
-test host. After the agent has generated its CA:
+The example configuration uses `inspection_scope = "all"` to recognize supported AI
+APIs on every reachable HTTP destination. After the agent has generated its CA:
 
 ```sh
 curl --proxy http://127.0.0.1:8080 \
@@ -56,9 +77,116 @@ kernel (documented baseline: 6.8+). HTTPS clients must trust the generated CA; t
 project does not install it in system trust stores automatically. Some runtimes use
 separate CA bundles, and pinning can prevent inspection.
 
-TLS outside `inspection_endpoints` uses passthrough. The metadata sensor can still observe
-those connections. Use `ignore_hosts` to exempt additional destinations. See the platform
-matrix for the tested capture paths and limits.
+Use `ignore_hosts` to exempt destinations from TLS inspection. In `endpoints` scope,
+TLS outside `inspection_endpoints` also uses passthrough. The metadata sensor can observe
+those connections within its polling and permission limits.
+
+## Process selection and destination scope
+
+### Observing every application
+
+In `local` mode, leaving both `--selector` and `capture_selector` unset selects all
+processes, with the agent's own process excluded. This includes new clients and scripts
+using supported network paths. Application names are optional capture filters.
+
+Restrict a diagnostic run by PID with the command above, or supply comma-separated
+process names.
+
+```sh
+uv run watchtower --config watchtower.example.toml run --mode local \
+  --selector "claude,codex,goose"
+```
+
+For a persistent filter, set `capture_selector = "claude,codex,goose"` in the TOML
+configuration. A nonempty `--selector` overrides that value. Remove the configuration
+entry and omit the CLI argument to restore selection of all processes. Explicit mode
+observes applications that actually use the proxy.
+
+### Discovering AI APIs on every destination
+
+Select `all` scope to inspect available HTTP traffic independently of destination
+hostnames and the provider catalog. The bundled example enables this mode.
+
+```toml
+inspection_scope = "all"
+inspection_endpoints = []
+```
+
+Together with selection of all processes, this discovers supported AI API formats
+from new applications, custom gateways and local model servers. AI requests produce
+observations containing the process, destination, protocol, model and credential HMAC.
+Local APIs can be recognized without credentials.
+
+Other requests produce metadata observations with process and destination, response
+status and byte counts. Their model fields are empty and credentials are left
+unobserved. API keys are extracted only after the method, path and JSON structure
+confirm a supported AI request. Request bodies are examined within the configured
+memory limit. Oversized or encoded bodies remain unconfirmed and produce metadata
+with a capture issue.
+
+### Limiting inspection to exact destinations
+
+Select `endpoints` scope to inspect an explicit list of managed `host:port` destinations.
+
+```toml
+inspection_scope = "endpoints"
+inspection_endpoints = [
+  "openrouter.ai:443",
+  "inference.company.example:443",
+  "127.0.0.1:11434",
+]
+```
+
+Configurations that omit `inspection_scope` retain the previous `endpoints` behavior.
+An empty endpoint list in that mode leaves content inspection disabled. In `all` mode,
+`inspection_endpoints` does not restrict destination selection. `ignore_hosts` applies
+to TLS inspection in both modes. HTTPS trust, pinning, unsupported transports and
+custom API formats still affect visibility.
+
+On Linux ARM64 and x86_64, Watchtower bundles a patched native redirector. It selects
+outgoing TCP connections at connect time, so servers started in captured processes
+remain reachable. IPv6 loopback is translated inside the TUN boundary and reported as
+`::1`. The initial process filter is installed before `capture_ready`, including the
+agent's own PID exclusion. No warmup request is required. The source patch, dependency
+lockfile and rebuild instructions are in [native/](native/README.md).
+For `localhost`, addresses without a listening TCP socket retain the kernel's
+normal connection refusal. Clients can fall back between IPv6 and IPv4 while
+connections to the listening service remain captured. Numeric addresses keep
+their original meaning.
+Platform-specific results and remaining gaps are recorded in the
+[platform coverage matrix](docs/platform-coverage.md).
+
+## How AI requests are recognized
+
+For an inspected request, Watchtower checks the HTTP method, API path and JSON
+structure. The current rules recognize POST requests with the following fields.
+
+| API | Example path | JSON fields used for recognition |
+| --- | --- | --- |
+| OpenAI-compatible Chat Completions | `/v1/chat/completions` | String `model` and array `messages` |
+| OpenAI-compatible Responses | `/v1/responses` | String `model` and string or array `input` |
+| OpenAI-compatible Embeddings | `/v1/embeddings` | String `model` and string or array `input` |
+| Anthropic Messages | `/v1/messages` | String `model` and array `messages` |
+| Gemini generation and streaming | `/v1beta/models/gemini:generateContent` | Array `contents`, with the model taken from the path |
+| Ollama chat, generate and embed | `/api/chat`, `/api/generate`, `/api/embed` | String `model`, plus `messages`, `prompt` or `input` for the corresponding operation |
+
+OpenAI-compatible and Anthropic rules also accept path prefixes such as
+`/api/v1/chat/completions`. Recognition works on custom hosts within the selected scope. Provider
+labels, requested models and API protocols are recorded separately. For example, an
+OpenRouter request for `xai/grok` can have provider `openrouter`, protocol `openai`
+and model `xai/grok`. Local APIs can be recognized without a key.
+
+`ai_classification` is `recognized` when path and body match, `suspected` when a known
+API path or provider supplies partial evidence, and `unknown` when evidence is
+insufficient. Custom API formats may be missed, and ordinary services with matching
+paths and JSON shapes can produce false positives. Request inspection retains a
+bounded body prefix, with a default limit of 64 KiB. In `endpoints` scope, oversized
+or encoded requests can produce partial credential observations based on a matching
+API path. In `all` scope, credential observations require a confirmed JSON structure.
+
+Credential observations are compared with organization policy by the separate
+validator. Classification describes the API shape. Authorization is recorded
+independently in the validation result.
 
 ## Process discovery and permissions
 

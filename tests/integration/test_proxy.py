@@ -16,6 +16,7 @@ import time
 import tomllib
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -81,6 +82,11 @@ class PreferHTTP2(ssl.SSLContext):
         return super().set_alpn_protocols(sorted(protocols, key=lambda p: p != "h2"))
 
 
+def response_status(path):
+    parameters = parse_qs(urlsplit(path).query)
+    return int(parameters.get("test_status", ["200"])[0])
+
+
 class Upstream(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     received = []
@@ -129,7 +135,7 @@ class Upstream(BaseHTTPRequestHandler):
                         connection.send_headers(
                             event.stream_id,
                             [
-                                (":status", "200"),
+                                (":status", str(response_status(path))),
                                 ("content-length", str(len(payload))),
                                 (
                                     "content-type",
@@ -179,7 +185,7 @@ class Upstream(BaseHTTPRequestHandler):
         else:
             payload = b'{"ok":true}'
             content_type = "application/json"
-        self.send_response(200)
+        self.send_response(response_status(self.path))
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -738,7 +744,8 @@ def test_unrelated_bearer_is_not_submitted_to_ai_validator(proxy):
         assert validator.received == []
 
 
-def test_ipv6_loopback_without_credentials(proxy, ipv6_upstream):
+@pytest.mark.parametrize("prompt_size", [0, 8192])
+def test_ipv6_loopback_without_credentials(proxy, ipv6_upstream, prompt_size):
     if ipv6_upstream is None:
         pytest.skip("IPv6 loopback is unavailable on this host")
     _, _, _, directory, _, _ = proxy
@@ -755,33 +762,30 @@ def test_ipv6_loopback_without_credentials(proxy, ipv6_upstream):
         timeout=5,
     )
     target = f"http://[::1]:{server.server_port}/api/chat" if mode == "explicit" else "/api/chat"
+    model = f"ipv6-local-model-{prompt_size}"
     try:
-        try:
-            connection.request(
-                "POST",
-                target,
-                json.dumps({"model": "ipv6-local-model", "messages": []}),
-                {"Host": f"[::1]:{server.server_port}", "Content-Type": "application/json"},
-            )
-        except TimeoutError:
-            if mode == "local" and sys.platform == "linux":
-                pytest.xfail("IPv6 loopback unavailable through the Linux native redirector")
-            raise
+        connection.request(
+            "POST",
+            target,
+            json.dumps(
+                {"model": model, "messages": [{"role": "user", "content": "x" * prompt_size}]}
+            ),
+            {"Host": f"[::1]:{server.server_port}", "Content-Type": "application/json"},
+        )
         response = connection.getresponse()
         assert response.status == 200
+        if mode == "local":
+            assert connection.sock.getpeername()[0] == "::1"
         response.read()
     finally:
         connection.close()
     rows = wait_events(
         directory,
-        lambda rows: any(
-            row["event_type"] == "request" and row["model"] == "ipv6-local-model" for row in rows
-        ),
+        lambda rows: any(row["event_type"] == "request" and row["model"] == model for row in rows),
     )
-    event = next(
-        row for row in rows if row["event_type"] == "request" and row["model"] == "ipv6-local-model"
-    )
+    event = next(row for row in rows if row["event_type"] == "request" and row["model"] == model)
     assert event["endpoint"]["scope"] == "loopback"
+    assert event["endpoint"]["host"] == "::1"
     assert event["credentials"] == []
 
 

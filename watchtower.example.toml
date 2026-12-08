@@ -10,7 +10,9 @@ sensor_interval = 0.5
 # validator_socket = "/absolute/private/path/validator.sock"
 # sensor_socket = "/var/run/watchtower/sensor.sock"
 # capture_selector = "python3,curl"
-# Opt in to protocol inspection for exact managed destinations.
+# Inspect HTTP API traffic on every destination, including unknown gateways.
+inspection_scope = "all"
+# Set inspection_scope = "endpoints" to limit inspection to the exact entries below.
 inspection_endpoints = []
 # Explicitly configured TLS passthrough destinations (host:port regex).
 ignore_hosts = []

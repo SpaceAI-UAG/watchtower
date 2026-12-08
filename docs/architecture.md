@@ -12,13 +12,19 @@ socket metadata -------------------------------> correlated events <------+
 ```
 
 Application, endpoint, API protocol and requested model are independent fields.
-A provider catalog improves labeling. The operator configures exact endpoints for protocol
-inspection independently of that catalog. Other destinations are observed through metadata.
+A provider catalog improves labeling. In `inspection_scope = "all"`, the adapter
+recognizes supported API formats on arbitrary HTTP destinations. The example configuration
+uses this scope. Credential extraction follows successful path and JSON recognition.
+Other requests retain metadata, with empty model and credential fields.
+The `endpoints` scope limits inspection to exact destinations. Configurations that
+omit the scope retain that behavior. TLS exemptions apply in both modes.
 A model name is client input, not proof of the actual provider execution path.
 
 The proxy forwards bytes unchanged, retaining at most 64 KiB of a request body prefix
 for classification, and counting response bytes without persisting prompts or responses.
-Oversized or encoded bodies produce partial observations. Header credentials still work.
+Oversized or encoded bodies produce partial observations in endpoint scope. In all-destination
+scope they retain metadata and a capture issue, with credential extraction deferred until
+the API format can be confirmed.
 HTTP/2 correlation uses mitmproxy flow IDs; no request is identified by TCP connection alone.
 
 The observation writer and validator use independent bounded queues. The writer records
@@ -29,6 +35,10 @@ observations continue. Counters for both queues are reported at shutdown.
 Only platform helpers need elevated access. macOS uses the signed mitmproxy Network
 Extension; Linux Local Capture uses its eBPF redirector. Watchtower pins the mitmproxy
 version because the native PID bridge uses its connection-handler internals.
+The bundled Linux helper binds outbound TCP at connect time, leaving newly created
+listeners reachable. It translates IPv6 loopback through a private TUN alias and
+restores the original address before inspection. Its initial process filter is
+installed before readiness. See [the source patch and rebuild recipe](../native/README.md).
 A separate optional root sensor uses a root-controlled socket path and verifies the
 client UID reported by the kernel on every connection.
 The socket sensor polls: short connections can be missed, and ambiguous owners stay unknown.

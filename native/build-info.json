@@ -1,0 +1,11 @@
+{
+  "upstream_version": "0.12.16",
+  "source_sha256": "2e661e5e0c7cf37e0d100b22126180ec07c619de96093f06ad655160a5f35f53",
+  "patch_sha256": "8424250555a43af87821db5ba7b67b98d7a306d59395f9863c60da04854b2152",
+  "cargo_lock_sha256": "b6e6e6d5a9a8e4a3dae643b970eafad032177db95c991abb263917c757037f17",
+  "toolchain": "nightly-2026-12-06",
+  "helpers": {
+    "linux-aarch64-redirector": "572f3a245436510721d84eaf953f005a64eae499525bc325eb9145ae430b228a",
+    "linux-x86_64-redirector": "6390cf089b271fee7ed7df72d9170cc1381b2049c73df4b8455485c952cfef65"
+  }
+}

@@ -1,6 +1,7 @@
 # Credential validator contract, version 2
 
-Watchtower sends fingerprints of credentials observed on configured API endpoints.
+Watchtower sends fingerprints of credentials observed within the configured inspection scope.
+In `all` scope, credential extraction requires a supported AI path and JSON structure.
 The validator checks those fingerprints against an approved registry. Provider validity
 can be reported when independently known.
 

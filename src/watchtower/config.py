@@ -5,6 +5,7 @@ import re
 import stat
 import tomllib
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -26,6 +27,7 @@ class Config(BaseModel):
     sensor_interval: float = Field(default=0.5, ge=0.1, le=60)
     sensor_max_connections: int = Field(default=10000, ge=1, le=100000)
     capture_selector: str | None = None
+    inspection_scope: Literal["endpoints", "all"] = "endpoints"
     inspection_endpoints: list[str] = Field(default_factory=list)
     ignore_hosts: list[str] = Field(default_factory=list)
 
@@ -41,9 +43,11 @@ class Config(BaseModel):
         return list(dict.fromkeys(value.lower() for value in values))
 
     def inspects(self, host: str, port: int) -> bool:
-        return authority(host, port) in self.inspection_endpoints
+        return self.inspection_scope == "all" or authority(host, port) in self.inspection_endpoints
 
     def inspection_patterns(self) -> list[str]:
+        if self.inspection_scope == "all":
+            return []
         patterns = []
         for value in self.inspection_endpoints:
             # mitmproxy's connection matcher may receive either IPv6 authority form.

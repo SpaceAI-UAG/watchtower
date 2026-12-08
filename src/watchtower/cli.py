@@ -49,7 +49,13 @@ async def run_agent(config: Config, mode: str, selector: str | None):
         os.close(lock_fd)
         raise ValueError("agent_already_running") from None
     try:
-        await _run_capture(config, mode, selector)
+        if mode == "local" and sys.platform == "linux":
+            from watchtower.linux_capture import linux_redirector
+
+            with linux_redirector(selector or config.capture_selector):
+                await _run_capture(config, mode, selector)
+        else:
+            await _run_capture(config, mode, selector)
     finally:
         os.close(lock_fd)
 
@@ -191,6 +197,7 @@ async def doctor(config: Config) -> dict:
         "state_initialized": (config.state_dir / "identity.json").is_file(),
         "ca_certificate_created": cert.is_file(),
         "ca_trust": "not_verified_per_application",
+        "inspection_scope": config.inspection_scope,
         "inspection_endpoints": config.inspection_endpoints,
         "socket_discovery": sensor.issue or "available",
         "validator": validator,

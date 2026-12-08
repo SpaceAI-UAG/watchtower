@@ -127,3 +127,161 @@ async def test_non_object_validator_reply_is_rejected(state, value):
     async with await server(path, reply):
         result = await Validator(path, 0.1).validate(request())
     assert result.validity == "error"
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"endpoint_host": "another.example"},
+        {"endpoint_port": 9443},
+        {"endpoint_scheme": "http"},
+        {"protocol": "anthropic"},
+        {"operation": "embeddings"},
+        {"process_uid": 502},
+        {"process_executable": "/bin/new-client"},
+        {"device_id": "new-installation"},
+        {"credential_kind": "api_key"},
+        {"credential_fingerprint": "hmac-sha256:" + "b" * 64},
+    ],
+    ids=[
+        "host",
+        "port",
+        "scheme",
+        "protocol",
+        "operation",
+        "uid",
+        "executable",
+        "device",
+        "kind",
+        "fingerprint",
+    ],
+)
+async def test_cached_permission_does_not_cross_policy_context(state, context):
+    seen = []
+
+    async def reply(payload):
+        seen.append(payload)
+        return {
+            "request_id": payload["request_id"],
+            "validity": "valid",
+            "authorization": "allowed" if len(seen) == 1 else "denied",
+            "ttl_seconds": 60,
+        }
+
+    async with await server(state / "v.sock", reply):
+        client = Validator(state / "v.sock", 1)
+        assert (await client.validate(request())).authorization == "allowed"
+        assert (await client.validate(request(**context))).authorization == "denied"
+        assert (
+            await client.validate(request(request_id="base-context-again"))
+        ).authorization == "allowed"
+        assert len(seen) == 2
+
+
+async def test_cached_permission_refreshes_after_expiry(state, monkeypatch):
+    from types import SimpleNamespace
+
+    instant = [100.0]
+    monkeypatch.setattr("watchtower.validation.time", SimpleNamespace(monotonic=lambda: instant[0]))
+    seen = []
+
+    async def reply(payload):
+        seen.append(payload)
+        return {
+            "request_id": payload["request_id"],
+            "validity": "valid",
+            "authorization": "allowed" if len(seen) == 1 else "denied",
+            "ttl_seconds": 10,
+        }
+
+    async with await server(state / "v.sock", reply):
+        client = Validator(state / "v.sock", 1)
+        assert (await client.validate(request())).authorization == "allowed"
+        instant[0] = 109.0
+        assert (await client.validate(request())).authorization == "allowed"
+        assert len(seen) == 1
+        instant[0] = 111.0
+        assert (await client.validate(request())).authorization == "denied"
+        assert len(seen) == 2
+
+
+async def test_zero_ttl_permission_is_checked_on_every_request(state):
+    seen = []
+
+    async def reply(payload):
+        seen.append(payload)
+        return {
+            "request_id": payload["request_id"],
+            "validity": "valid",
+            "authorization": "allowed" if len(seen) == 1 else "denied",
+            "ttl_seconds": 0,
+        }
+
+    async with await server(state / "v.sock", reply):
+        client = Validator(state / "v.sock", 1)
+        assert (await client.validate(request())).authorization == "allowed"
+        assert (await client.validate(request())).authorization == "denied"
+        assert len(seen) == 2
+
+
+async def test_cache_evicts_old_permission_and_retains_recent_permission(state):
+    seen = []
+
+    async def reply(payload):
+        seen.append(payload)
+        return {
+            "request_id": payload["request_id"],
+            "validity": "valid",
+            "authorization": "allowed",
+            "ttl_seconds": 3600,
+        }
+
+    async with await server(state / "v.sock", reply):
+        client = Validator(state / "v.sock", 1)
+        for index in range(1025):
+            value = request(credential_fingerprint=f"hmac-sha256:{index:064x}")
+            assert (await client.validate(value)).authorization == "allowed"
+        assert len(client.cache) == 1024
+        await client.validate(request(credential_fingerprint=f"hmac-sha256:{1024:064x}"))
+        assert len(seen) == 1025
+        await client.validate(request(credential_fingerprint=f"hmac-sha256:{0:064x}"))
+        assert len(seen) == 1026
+        assert len(client.cache) == 1024
+
+
+@pytest.mark.parametrize("bad_reply", [b"\xff\n", b"x" * 5000 + b"\n", b'{"request_id":', b""])
+async def test_bad_validator_wire_reply_does_not_break_next_exchange(state, bad_reply):
+    seen = []
+
+    async def handle(reader, writer):
+        try:
+            payload = json.loads(await reader.readline())
+            seen.append(payload)
+            if len(seen) == 1:
+                writer.write(bad_reply)
+            else:
+                writer.write(
+                    json.dumps(
+                        {
+                            "request_id": payload["request_id"],
+                            "validity": "valid",
+                            "authorization": "allowed",
+                        }
+                    ).encode()
+                    + b"\n"
+                )
+            await writer.drain()
+        finally:
+            writer.close()
+
+    path = state / "wire.sock"
+    instance = await asyncio.start_unix_server(handle, path)
+    path.chmod(0o600)
+    async with instance:
+        client = Validator(path, 1)
+        failed = await client.validate(request())
+        assert failed.validity == "error"
+        assert failed.authorization == "unknown"
+        recovered = await client.validate(request(request_id="next-exchange"))
+        assert recovered.validity == "valid"
+        assert recovered.authorization == "allowed"

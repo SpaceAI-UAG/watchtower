@@ -1,6 +1,7 @@
 import asyncio
 import json
 
+import pytest
 from mitmproxy import connection, http
 
 from watchtower.capture import Capture
@@ -75,7 +76,52 @@ async def test_unenrolled_endpoint_has_no_body_observer(config):
     await engine.close()
 
 
-async def test_pipeline_redacts_key_reflected_as_model_and_does_not_store_prompts(config):
+@pytest.mark.parametrize("body_kind", ["ordinary", "oversized", "encoded"])
+async def test_all_scope_keeps_unconfirmed_requests_metadata_only(config, body_kind):
+    config.inspection_scope = "all"
+    config.inspection_endpoints = []
+    config.body_limit = 1024
+    engine = Engine(config)
+    capture = StandaloneCapture(engine)
+    value = flow(headers={"Authorization": "Bearer dummy-unconfirmed-key"})
+    value.request.host = "new-gateway.example"
+    field = "document" if body_kind == "ordinary" else "input"
+    payload = json.dumps({"model": "private-model", field: "private-content"}).encode()
+    if body_kind == "oversized":
+        payload += b" " * 2048
+    elif body_kind == "encoded":
+        import gzip
+
+        payload = gzip.compress(payload)
+        value.request.headers["content-encoding"] = "gzip"
+    await engine.start()
+    capture.requestheaders(value)
+    assert value.request.stream(payload) == payload
+    capture.request(value)
+    await engine.queue.join()
+    await engine.close()
+    public = config.event_file.read_text()
+    request = next(row for row in read_events(config.event_file) if row["event_type"] == "request")
+    assert request["endpoint"]["host"] == "new-gateway.example"
+    assert request["visibility"] == "metadata"
+    assert request["model"] is None
+    assert request["protocol"] is None
+    assert request["credentials"] == []
+    assert (
+        request["capture_issue"]
+        == {
+            "ordinary": None,
+            "oversized": "request_body_limit",
+            "encoded": "encoded_body_not_parsed",
+        }[body_kind]
+    )
+    for marker in ("dummy-unconfirmed-key", "private-model", "private-content"):
+        assert marker not in public
+
+
+@pytest.mark.parametrize("scope", ["endpoints", "all"])
+async def test_pipeline_redacts_key_reflected_as_model_and_does_not_store_prompts(config, scope):
+    config.inspection_scope = scope
     engine = Engine(config)
     capture = StandaloneCapture(engine)
     await engine.start()

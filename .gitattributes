@@ -1,0 +1,3 @@
+# Preserve patch context markers and verbatim third-party license text.
+native/mitmproxy-linux.patch whitespace=-blank-at-eol
+native/THIRD_PARTY_NOTICES whitespace=-blank-at-eol,-blank-at-eof
