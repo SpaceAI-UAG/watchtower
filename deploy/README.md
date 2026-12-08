@@ -37,7 +37,7 @@ Run as root, setting `UV_BIN` if uv is not on PATH:
 ```sh
 UV_BIN=/path/to/uv sh scripts/deploy-stand.sh \
   dist/watchtower_agent-0.1.0-py3-none-any.whl /tmp/watchtower-requirements.txt
-/opt/watchtower/venv/bin/python scripts/smoke-stand.py
+/opt/watchtower/venv/bin/python /opt/watchtower/scripts/smoke-stand.py
 ```
 
 The script installs SQLite CLI and the locked agent wheel, enables the two systemd
@@ -48,6 +48,7 @@ trust stores still need their own CA configuration.
 Deployment locations:
 
 - Agent and virtual environment: `/opt/watchtower/venv`.
+- Repeatable HTTP/HTTPS demo: `/opt/watchtower/scripts/smoke-stand.py`.
 - Configuration: `/etc/watchtower/watchtower.toml`.
 - SQLite: `/var/lib/watchtower/watchtower.sqlite3`.
 - Sanitized JSONL: `/var/lib/watchtower/events.jsonl`.

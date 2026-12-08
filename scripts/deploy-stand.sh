@@ -23,7 +23,8 @@ test -x /usr/bin/sudo.ws
 if ! id watchtower >/dev/null 2>&1; then
   useradd --system --home-dir /var/lib/watchtower --shell /usr/sbin/nologin watchtower
 fi
-install -d -m 0755 /opt/watchtower /opt/watchtower/bin
+install -d -m 0755 /opt/watchtower /opt/watchtower/bin /opt/watchtower/scripts
+install -m 0644 "$repo_dir/scripts/smoke-stand.py" /opt/watchtower/scripts/smoke-stand.py
 ln -sfn /usr/bin/sudo.ws /opt/watchtower/bin/sudo
 if ! test -x /opt/watchtower/venv/bin/python; then
   "$uv_bin" venv --python /usr/bin/python3 /opt/watchtower/venv

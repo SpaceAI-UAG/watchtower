@@ -74,7 +74,8 @@ uv run watchtower --config watchtower.example.toml run --mode local --selector 1
 macOS Local Capture uses mitmproxy's signed Network Extension; OS authorization may be
 required. Linux Local Capture uses its privileged eBPF helper and needs a supported
 kernel (documented baseline: 6.8+). HTTPS clients must trust the generated CA; this
-project does not install it in system trust stores automatically. Some runtimes use
+foreground CLI leaves system trust unchanged. The explicit test-stand deployment
+script installs its CA into the stand's system trust store. Some runtimes use
 separate CA bundles, and pinning can prevent inspection.
 
 Use `ignore_hosts` to exempt destinations from TLS inspection. In `endpoints` scope,
@@ -269,6 +270,28 @@ sudo -u watchtower sqlite3 /var/lib/watchtower/watchtower.sqlite3
 
 See [test-stand deployment](deploy/README.md#sqlite-test-stand) for the actual service
 configuration, SQL queries and installation commands.
+
+### Demo on the Linux test stand
+
+Run these commands as root on the deployed stand. The smoke script creates disposable
+HTTP/HTTPS AI servers, sends fake keys and synthetic prompts, and verifies the stored
+keys, prompts and responses through SQL. It leaves the test rows available for showing.
+
+```sh
+systemctl is-active watchtower.service watchtower-sensor.service
+/opt/watchtower/venv/bin/python /opt/watchtower/scripts/smoke-stand.py
+sudo -u watchtower sqlite3 -header -column /var/lib/watchtower/watchtower.sqlite3 \
+  "SELECT timestamp, endpoint_host, model, pid FROM events
+   WHERE event_type='request' AND model LIKE 'stand-db-smoke-%'
+   ORDER BY timestamp DESC LIMIT 4;"
+```
+
+Expected results: both services are `active`, HTTP and HTTPS return 200, the smoke
+script confirms private SQLite records and sanitized JSONL, and SQL lists the models
+with client PIDs. Linux system capture is verified on ARM64 and x86_64. macOS explicit
+proxy is tested; native macOS capture still needs an OS-level probe. Windows and
+automated prompt/response analysis are follow-up work. See the
+[coverage matrix](docs/platform-coverage.md) and [test results](docs/test-scenarios.md).
 
 ## Development and deployment
 

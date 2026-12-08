@@ -8,7 +8,7 @@ prove transparent system capture.
 | Explicit HTTP/HTTPS proxy | Passed on Apple Silicon | Passed on Ubuntu ARM64 and x86_64 |
 | HTTP/2 multiplexing | 200 simulated requests passed | 2,000 requests in native mode on ARM64 and x86_64 |
 | SSE passthrough and stream cancellation | Passed in explicit mode | Passed in both modes |
-| Native Local Capture and client PID | macOS extension awaiting activation | Passed on Ubuntu 26.04 ARM64 and x86_64 |
+| Native Local Capture and client PID | OS-level native probe pending | Passed on Ubuntu 26.04 ARM64 and x86_64 |
 | IPv4 loopback | Passed in explicit mode | Passed in both modes |
 | IPv6 loopback | Passed in explicit mode | Passed in both modes on ARM64 and x86_64 with the bundled helper |
 | Direct request after native capture stops | Pending OS probe | Passed on ARM64 and x86_64 |
