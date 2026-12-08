@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from mitmproxy import ctx, http
 
 from watchtower.credentials import extract
+from watchtower.database import RawMessage
 from watchtower.engine import Engine
 from watchtower.models import Endpoint, ProcessInfo
 from watchtower.platforms import process_info
@@ -22,6 +23,8 @@ class CaptureState:
     response_bytes: int = 0
     process: ProcessInfo = field(default_factory=ProcessInfo)
     ai_recognized: bool = False
+    raw_request: bytearray = field(default_factory=bytearray, repr=False)
+    raw_response: bytearray = field(default_factory=bytearray, repr=False)
 
 
 class Capture:
@@ -31,6 +34,8 @@ class Capture:
         self.engine = engine
         self.states: dict[str, CaptureState] = {}
         self.max_flows = 2048
+        self.raw_budget = 16 * 1048576
+        self.raw_buffered = 0
 
     def running(self):
         print("watchtower: capture_ready", file=sys.stderr, flush=True)
@@ -38,6 +43,38 @@ class Capture:
 
     def done(self):
         self.states.clear()
+        self.raw_buffered = 0
+
+    def _append_raw(self, buffer: bytearray, chunk: bytes):
+        if self.engine.config.store_raw:
+            available = min(
+                self.engine.config.raw_body_limit - len(buffer),
+                self.raw_budget - self.raw_buffered,
+            )
+            if available > 0:
+                saved = chunk[:available]
+                buffer.extend(saved)
+                self.raw_buffered += len(saved)
+
+    def _release_raw(self, buffer: bytearray):
+        self.raw_buffered -= len(buffer)
+        buffer.clear()
+
+    def _raw_message(self, flow, state, direction, *, complete=True):
+        message = flow.request if direction == "request" else flow.response
+        buffer = state.raw_request if direction == "request" else state.raw_response
+        count = state.request_bytes if direction == "request" else state.response_bytes
+        return RawMessage(
+            direction=direction,
+            method=flow.request.method,
+            url=flow.request.url,
+            headers=list(message.headers.items(multi=True)),
+            body=bytes(buffer),
+            body_bytes=count,
+            body_truncated=count > len(buffer),
+            complete=complete,
+            status_code=flow.response.status_code if direction == "response" else None,
+        )
 
     async def client_connected(self, client):
         # Pinned mitmproxy 12.3.1 bridge. Keep private API use confined to this adapter.
@@ -113,6 +150,7 @@ class Capture:
 
         def stream_request(chunk: bytes):
             state.request_bytes += len(chunk)
+            self._append_raw(state.raw_request, chunk)
             available = self.engine.config.body_limit - len(state.prefix)
             if available > 0:
                 state.prefix.extend(chunk[:available])
@@ -145,6 +183,7 @@ class Capture:
             content = flow.request.raw_content
             state.request_bytes = len(content)
             state.prefix.extend(content[: self.engine.config.body_limit])
+            self._append_raw(state.raw_request, content)
         truncated = state.request_bytes > self.engine.config.body_limit
         encoded = flow.request.headers.get("content-encoding", "identity") != "identity"
         recognition = recognize(
@@ -183,8 +222,14 @@ class Capture:
                 urlsplit(flow.request.path).query,
                 google_api=recognition.protocol == "gemini",
             )
-        self.engine.submit(event, credentials, validate=bool(credentials))
+        raw = (
+            self._raw_message(flow, state, "request")
+            if self.engine.config.store_raw and state.ai_recognized
+            else None
+        )
+        self.engine.submit(event, credentials, validate=bool(credentials), raw=raw)
         state.prefix.clear()
+        self._release_raw(state.raw_request)
 
     def responseheaders(self, flow: http.HTTPFlow):
         state = self.states.get(flow.id)
@@ -194,6 +239,8 @@ class Capture:
 
         def stream_response(chunk: bytes):
             state.response_bytes += len(chunk)
+            if state.ai_recognized:
+                self._append_raw(state.raw_response, chunk)
             return chunk
 
         flow.response.stream = stream_response
@@ -202,6 +249,11 @@ class Capture:
         state = self.states.pop(flow.id, None)
         if state is None:
             return
+        if not state.response_bytes and flow.response.raw_content:
+            content = flow.response.raw_content
+            state.response_bytes = len(content)
+            if state.ai_recognized:
+                self._append_raw(state.raw_response, content)
         recognition = recognize(flow.request.path, b"", flow.request.method)
         event = self.engine.event(
             "response",
@@ -220,10 +272,20 @@ class Capture:
             event.visibility = "metadata"
             event.protocol = None
             event.operation = None
-        self.engine.submit(event)
+        raw = (
+            self._raw_message(flow, state, "response")
+            if self.engine.config.store_raw and state.ai_recognized
+            else None
+        )
+        self.engine.submit(event, raw=raw)
+        self._release_raw(state.raw_request)
+        self._release_raw(state.raw_response)
 
     def error(self, flow: http.HTTPFlow):
         state = self.states.pop(flow.id, None)
+        raw = None
+        if state and state.ai_recognized and self.engine.config.store_raw and flow.response:
+            raw = self._raw_message(flow, state, "response", complete=False)
         self.engine.submit(
             self.engine.event(
                 "diagnostic",
@@ -231,8 +293,13 @@ class Capture:
                 connection_id=flow.client_conn.id,
                 capture_issue="http_transport_error",
                 process=state.process if state else ProcessInfo(),
-            )
+                endpoint=state.target if state else None,
+            ),
+            raw=raw,
         )
+        if state:
+            self._release_raw(state.raw_request)
+            self._release_raw(state.raw_response)
 
     def tls_failed_client(self, data):
         self._tls_failure(data, "client_tls_failed")

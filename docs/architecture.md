@@ -20,8 +20,11 @@ The `endpoints` scope limits inspection to exact destinations. Configurations th
 omit the scope retain that behavior. TLS exemptions apply in both modes.
 A model name is client input, not proof of the actual provider execution path.
 
-The proxy forwards bytes unchanged, retaining at most 64 KiB of a request body prefix
-for classification, and counting response bytes without persisting prompts or responses.
+The proxy forwards bytes unchanged, retaining a configured request prefix (64 KiB by
+default) for classification. Default operation counts response bytes without persisting
+prompts or responses. Optional SQLite raw storage separately captures bounded HTTP bodies,
+headers, URLs and extracted API keys for recognized AI requests. It is explicitly enabled
+with `database_enabled=true` and `store_raw=true`. Ordinary traffic stays metadata-only.
 Oversized or encoded bodies produce partial observations in endpoint scope. In all-destination
 scope they retain metadata and a capture issue, with credential extraction deferred until
 the API format can be confirmed.
@@ -45,13 +48,16 @@ The socket sensor polls: short connections can be missed, and ambiguous owners s
 It is not a complete event-driven kernel sensor.
 
 The local inspection hook computes device-scoped HMAC fingerprints. Only fingerprints reach
-the event queue and validator. Raw values are transiently present during forwarding and
-inspection. Python cannot guarantee memory zeroization. The installation identity is private
-local state. The agent serializes normalized metadata and leaves flow dumps disabled.
+the public event schema and validator. Raw values are transiently present during forwarding
+and inspection. Optional raw-storage jobs carry private bodies and credentials to SQLite;
+these fields do not enter JSONL or validator IPC. The database atomically stores an event,
+its HTTP message and credentials in one transaction on a worker thread. WAL supports readers
+while capture runs. Database errors are counted independently of JSONL failures. Python
+cannot guarantee memory zeroization. The installation identity is private local state.
 
 A request to a local gateway and its outgoing request are independent observations.
 Watchtower does not invent causal edges from timing. Remote intermediary hops are outside
 the endpoint's visibility. A localhost destination does not prove local model execution.
 
 Later extensions: event-driven metadata sensors, optional Linux TLS probes, remote event
-export, prompt/response analysis with explicit retention policy, and Windows capture.
+export, prompt/response analysis UI, retention policies, and Windows capture.

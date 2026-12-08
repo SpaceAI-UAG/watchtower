@@ -14,5 +14,9 @@ sensor_interval = 0.5
 inspection_scope = "all"
 # Set inspection_scope = "endpoints" to limit inspection to the exact entries below.
 inspection_endpoints = []
+# Optional local SQLite database. Raw AI HTTP messages and API keys require both flags.
+database_enabled = false
+store_raw = false
+raw_body_limit = 1048576
 # Explicitly configured TLS passthrough destinations (host:port regex).
 ignore_hosts = []

@@ -87,6 +87,10 @@ def response_status(path):
     return int(parameters.get("test_status", ["200"])[0])
 
 
+def stream_response(path):
+    return path.endswith("/stream") or parse_qs(urlsplit(path).query).get("test_stream") == ["1"]
+
+
 class Upstream(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     received = []
@@ -131,7 +135,7 @@ class Upstream(BaseHTTPRequestHandler):
                                 bytes(body),
                             )
                         )
-                        payload = SSE if path.endswith("/stream") else b'{"ok":true}'
+                        payload = SSE if stream_response(path) else b'{"ok":true}'
                         connection.send_headers(
                             event.stream_id,
                             [
@@ -140,7 +144,7 @@ class Upstream(BaseHTTPRequestHandler):
                                 (
                                     "content-type",
                                     "text/event-stream"
-                                    if path.endswith("/stream")
+                                    if stream_response(path)
                                     else "application/json",
                                 ),
                             ],
@@ -179,7 +183,7 @@ class Upstream(BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
-        if self.path.endswith("/stream"):
+        if stream_response(self.path):
             payload = SSE
             content_type = "text/event-stream"
         else:

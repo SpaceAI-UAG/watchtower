@@ -1,0 +1,10 @@
+state_dir = "/var/lib/watchtower"
+inspection_scope = "all"
+inspection_endpoints = []
+sensor_socket = "/run/watchtower-sensor/sensor.sock"
+upstream_ca = "/etc/ssl/certs/ca-certificates.crt"
+body_limit = 1048576
+queue_size = 512
+database_enabled = true
+store_raw = true
+raw_body_limit = 1048576

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Config(BaseModel):
@@ -30,6 +30,15 @@ class Config(BaseModel):
     inspection_scope: Literal["endpoints", "all"] = "endpoints"
     inspection_endpoints: list[str] = Field(default_factory=list)
     ignore_hosts: list[str] = Field(default_factory=list)
+    database_enabled: bool = False
+    store_raw: bool = False
+    raw_body_limit: int = Field(default=1048576, ge=1024, le=1048576)
+
+    @model_validator(mode="after")
+    def raw_storage_requires_database(self):
+        if self.store_raw and not self.database_enabled:
+            raise ValueError("raw_storage_requires_database")
+        return self
 
     @field_validator("inspection_endpoints")
     @classmethod
@@ -69,6 +78,10 @@ class Config(BaseModel):
     @property
     def event_file(self) -> Path:
         return self.state_dir / "events.jsonl"
+
+    @property
+    def database_file(self) -> Path:
+        return self.state_dir / "watchtower.sqlite3"
 
 
 def authority(host: str, port: int) -> str:

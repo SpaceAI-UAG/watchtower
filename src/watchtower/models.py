@@ -1,4 +1,4 @@
-"""Versioned public events. Raw credentials have a separate, private contract."""
+"""Versioned sanitized events. Optional raw HTTP records live separately in SQLite."""
 
 from datetime import UTC, datetime
 from typing import Literal

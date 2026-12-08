@@ -1,0 +1,16 @@
+[Unit]
+Description=Watchtower privileged process metadata sensor
+Before=watchtower.service
+
+[Service]
+Type=simple
+User=root
+RuntimeDirectory=watchtower-sensor
+RuntimeDirectoryMode=0711
+ExecStart=/opt/watchtower/venv/bin/watchtower sensor --socket /run/watchtower-sensor/sensor.sock --client-uid=WATCHTOWER_UID
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

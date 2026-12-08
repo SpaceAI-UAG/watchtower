@@ -3,11 +3,13 @@
 import asyncio
 import json
 import os
+import sqlite3
 import sys
 from dataclasses import dataclass
 
 from watchtower.config import Config, private_file
 from watchtower.credentials import Credential, Identity, redact
+from watchtower.database import Database, RawMessage
 from watchtower.models import CredentialObservation, Event, ValidationResult
 from watchtower.platforms import Sensor
 from watchtower.protocols import endpoint
@@ -29,6 +31,8 @@ class EventSink:
 class Job:
     event: Event
     validate: bool = False
+    raw: RawMessage | None = None
+    credentials: tuple[Credential, ...] = ()
 
 
 class Engine:
@@ -36,6 +40,11 @@ class Engine:
         self.config = config
         self.identity = Identity(config.state_dir)
         self.sink = EventSink(config)
+        try:
+            self.database = Database(config, self.identity) if config.database_enabled else None
+        except Exception:
+            self.sink.close()
+            raise
         self.sensor = Sensor(config.sensor_socket, config.sensor_max_connections)
         self.validator = Validator(config.validator_socket, config.validation_timeout)
         self.queue: asyncio.Queue[Job] = asyncio.Queue(config.queue_size)
@@ -46,6 +55,7 @@ class Engine:
         self.dropped = 0
         self.validation_dropped = 0
         self.sink_failures = 0
+        self.database_failures = 0
         self._closed = False
 
     def event(self, event_type: str, **fields) -> Event:
@@ -56,7 +66,9 @@ class Engine:
             **fields,
         )
 
-    def submit(self, event: Event, credentials: list[Credential] | None = None, *, validate=False):
+    def submit(
+        self, event: Event, credentials: list[Credential] | None = None, *, validate=False, raw=None
+    ):
         if self._closed:
             return
         if credentials:
@@ -78,7 +90,14 @@ class Engine:
                 for credential in credentials
             ]
         try:
-            self.queue.put_nowait(Job(event, validate))
+            self.queue.put_nowait(
+                Job(
+                    event,
+                    validate,
+                    raw if self.config.store_raw else None,
+                    tuple(credentials or ()) if self.config.store_raw and raw else (),
+                )
+            )
         except asyncio.QueueFull:
             self.dropped += 1
 
@@ -110,7 +129,7 @@ class Engine:
                         self.validation_queue.put_nowait(event)
                     for observation in event.credentials:
                         observation.validation = ValidationResult(reason=reason)
-                self._write_event(event)
+                await self._write_event(event, job.raw, job.credentials)
             finally:
                 self.queue.task_done()
 
@@ -136,7 +155,7 @@ class Engine:
                     )
                     result = await self.validator.validate(request)
                     observations.append(observation.model_copy(update={"validation": result}))
-                self._write_event(
+                await self._write_event(
                     self.event(
                         "validation",
                         flow_id=event.flow_id,
@@ -154,12 +173,18 @@ class Engine:
             finally:
                 self.validation_queue.task_done()
 
-    def _write_event(self, event: Event):
+    async def _write_event(self, event: Event, raw=None, credentials=()):
         try:
             self.sink.write(event)
         except (OSError, ValueError, TypeError):
             self.sink_failures += 1
             print("watchtower: observation_failed", file=sys.stderr)
+        if self.database:
+            try:
+                await asyncio.to_thread(self.database.write, event, raw, credentials)
+            except (OSError, sqlite3.Error, ValueError, TypeError):
+                self.database_failures += 1
+                print("watchtower: database_write_failed", file=sys.stderr)
 
     async def _observe_sockets(self):
         previous = set()
@@ -213,13 +238,16 @@ class Engine:
             for task in self.validation_tasks:
                 task.cancel()
             await asyncio.gather(*self.validation_tasks, return_exceptions=True)
-        self._write_event(
+        await self._write_event(
             self.event(
                 "diagnostic",
                 detail=(
                     f"shutdown_dropped={self.dropped};sink_failures={self.sink_failures};"
-                    f"validation_dropped={self.validation_dropped}"
+                    f"validation_dropped={self.validation_dropped};"
+                    f"database_failures={self.database_failures}"
                 ),
             )
         )
         self.sink.close()
+        if self.database:
+            await asyncio.to_thread(self.database.close)

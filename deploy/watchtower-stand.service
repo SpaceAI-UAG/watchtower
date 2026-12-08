@@ -1,0 +1,22 @@
+[Unit]
+Description=Watchtower test stand capture and SQLite writer
+Requires=watchtower-sensor.service
+After=network.target watchtower-sensor.service
+
+[Service]
+Type=simple
+User=watchtower
+Group=watchtower
+WorkingDirectory=/var/lib/watchtower
+Environment=PATH=/opt/watchtower/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/watchtower/venv/bin/watchtower --config /etc/watchtower/watchtower.toml run --mode local
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=15
+UMask=0077
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

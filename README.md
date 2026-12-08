@@ -222,9 +222,9 @@ can use independently obtained validity information. Generate a fingerprint for 
 manage with `uv run watchtower --config watchtower.example.toml fingerprint`, which reads
 the key from an interactive prompt with echo disabled.
 
-IPC and JSONL events carry installation-scoped HMAC fingerprints. Raw keys stay in the
-proxied request and transient inspection memory. Watchtower does not persist full URLs,
-headers, prompts or response bodies.
+IPC and JSONL events carry installation-scoped HMAC fingerprints. With the default
+configuration, raw keys remain in the forwarded request and transient inspection
+memory. Optional SQLite raw storage is configured separately below.
 
 ```sh
 uv run watchtower --config watchtower.example.toml events --limit 20
@@ -235,6 +235,40 @@ Requests are written immediately. A separate `validation` event carries the vali
 result with the same `flow_id` and credential fingerprint.
 Recognition and visibility are independent: unknown, partial or failed capture never
 means the connection is authorized.
+
+## Local database and test-stand raw storage
+
+SQLite is optional and needs no database server. Enable it in the agent configuration:
+
+```toml
+database_enabled = true
+store_raw = true
+raw_body_limit = 1048576
+```
+
+The file is `<state_dir>/watchtower.sqlite3`, using WAL transactions and owner-only
+permissions. `database_enabled` alone saves sanitized events. `store_raw` additionally
+saves plaintext API keys, URLs, headers, prompts and responses for recognized AI requests.
+It requires the database and is disabled by default. Ordinary HTTP traffic remains
+metadata-only. JSONL and validator IPC continue to contain HMAC fingerprints.
+
+Tables are `events`, `http_messages` and `credentials`, joined by `event_id` and `flow_id`.
+Bodies are BLOBs, preserving JSON, SSE and non-UTF8 bytes. `body_bytes` is the observed
+size, `body_truncated` marks a stored prefix, and `complete=0` marks an interrupted
+response. Each body is limited to 1 MiB by default; active raw buffers share a 16 MiB
+budget. Bytes forwarded to applications are unchanged. SQLite writes run on worker
+threads; database failures are counted while JSONL recording continues.
+
+On the deployed Linux test stand, the database is
+`/var/lib/watchtower/watchtower.sqlite3`. The agent runs as `watchtower` through
+`watchtower.service`, with automatic startup. Open its SQL console on the stand:
+
+```sh
+sudo -u watchtower sqlite3 /var/lib/watchtower/watchtower.sqlite3
+```
+
+See [test-stand deployment](deploy/README.md#sqlite-test-stand) for the actual service
+configuration, SQL queries and installation commands.
 
 ## Development and deployment
 
