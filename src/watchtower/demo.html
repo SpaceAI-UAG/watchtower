@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watchtower — Linux demo</title>
+<style>
+:root{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#e7edf6;background:#0b1120;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0}main{max-width:1280px;padding:36px 28px 60px;margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:20px}.brand{font-size:23px;font-weight:750;letter-spacing:-.7px}.dot{display:inline-block;width:10px;height:10px;background:#64e5aa;border-radius:50%;margin-right:10px}
+.tag{font:11px ui-monospace,monospace;letter-spacing:1px;color:#97b0ce;border:1px solid #2a3a51;border-radius:30px;padding:8px 12px}
+h1{font-size:clamp(28px,4vw,43px);letter-spacing:-1.4px;margin:40px 0 12px;line-height:1.12}p{color:#9eafc5;line-height:1.6}.intro{max-width:820px;margin-bottom:25px}
+button{background:#65e4ac;color:#08241b;border:0;border-radius:9px;padding:13px 21px;font:inherit;font-weight:700;cursor:pointer}button:disabled{opacity:.5;cursor:wait}.toolbar{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin:24px 0}.message{color:#a7b8ce;font-size:13px}
+.pipeline{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:27px 0}.step{background:#111d30;border:1px solid #20324b;border-radius:10px;padding:16px}.step b{font-size:13px}.step small{display:block;color:#8fa4bd;margin-top:7px;line-height:1.4}.step span{color:#65e4ac;font:11px ui-monospace,monospace;margin-right:9px}
+.stats{display:flex;flex-wrap:wrap;gap:36px;margin:25px 0}.stats b{font-size:27px;display:block}.stats small{color:#8fa4bd;font-size:12px}.section{display:flex;justify-content:space-between;align-items:center;margin:30px 0 12px}.section h2{font-size:18px;margin:0}.hint{font-size:12px;color:#8397b2}
+.table-wrap{overflow:auto;border:1px solid #20324b;border-radius:10px}table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}th{color:#8fa4bd;font-weight:500;background:#101b2c;padding:13px 16px}td{padding:15px 16px;border-top:1px solid #1b2b43;white-space:nowrap}tbody tr{cursor:pointer}tbody tr:hover,tbody tr.selected{background:#14253b}.badge{font:11px ui-monospace,monospace;background:#18382f;color:#79e9b8;border-radius:5px;padding:4px 7px}.badge.denied{background:#3d2b20;color:#ffc38c}.badge.unknown{background:#24304a;color:#b6c5df}.model{max-width:340px;overflow:hidden;text-overflow:ellipsis}code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.details{display:none;margin-top:22px;border:1px solid #2a4160;border-radius:12px;background:#0e192b;padding:22px}.details.open{display:block}.detail-top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}.detail-top h2{font-size:17px;margin:0 0 10px}.meta{font-size:12px;color:#91a6bf;word-break:break-all;line-height:1.8}.key{margin-top:20px;padding:14px;background:#142b27;border:1px solid #274d40;border-radius:8px;color:#9cf0ca;overflow-wrap:anywhere}.key-label{font-size:11px;color:#84b6a2;display:block;margin-bottom:8px}.fingerprint{font-size:11px;color:#8a9db5;margin:12px 0;overflow-wrap:anywhere}.bodies{display:grid;grid-template-columns:1fr 1fr;gap:16px}.body-label{font-size:12px;color:#98acc5;margin:12px 0}pre{margin:0;padding:17px;background:#080f1c;border:1px solid #20324b;border-radius:8px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.65;min-height:120px;max-height:360px}.empty{padding:32px;text-align:center;color:#91a6bf}.foot{margin-top:28px;font-size:12px;color:#7b91ac;line-height:1.8}.error{color:#f4a8a8}
+@media(max-width:760px){main{padding:24px 16px}.pipeline{grid-template-columns:1fr 1fr}.bodies{grid-template-columns:1fr}.stats{gap:25px}header{align-items:flex-start}.tag{font-size:9px}td,th{padding:12px}.detail-top{display:block}}
+</style>
+</head>
+<body><main>
+<header><div class="brand"><span class="dot" id="dot"></span>Watchtower</div><div class="tag">LINUX VM · LIVE DEMO</div></header>
+<h1>Увидеть AI-запрос.<br>От процесса до ответа.</h1>
+<p class="intro">Запускаем новый клиент без настройки прокси. Системный захват распознаёт AI API, находит ключ и связывает запрос с процессом. Результат сохраняется в SQLite внутри виртуальной машины.</p>
+<div class="toolbar"><button id="run" type="button">Запустить показ →</button><span class="message" id="message">Подключение к Linux VM…</span></div>
+<div class="pipeline"><div class="step"><span>01</span><b>Новый клиент</b><small>Python · HTTP и HTTPS<br>Случайные тестовые API-ключи</small></div><div class="step"><span>02</span><b>Linux Local Capture</b><small>eBPF перенаправляет соединение<br>Root helper + отдельный сенсор PID</small></div><div class="step"><span>03</span><b>AI API распознан</b><small>Путь + JSON запроса<br>Без списка приложений и доменов</small></div><div class="step"><span>04</span><b>Находка в SQLite</b><small>Ключ · PID · промпт · ответ<br>Отдельный валидатор: наш / не наш</small></div></div>
+<div class="stats"><div><b id="total">—</b><small>AI-запросов в выборке</small></div><div><b id="clients">—</b><small>клиентских PID</small></div><div><b id="https">—</b><small>HTTPS-запросов</small></div><div><b id="allowed">—</b><small>наших ключей</small></div><div><b id="denied">—</b><small>неизвестных ключей</small></div></div>
+<div class="section"><h2>Найденные запросы</h2><span class="hint">Выберите строку, чтобы увидеть содержимое</span></div>
+<div class="table-wrap"><table><thead><tr><th>Время</th><th>Транспорт</th><th>Клиент / PID</th><th>Модель</th><th>Чей ключ</th><th>Ответ</th></tr></thead><tbody id="rows"></tbody></table><div class="empty" id="empty">Нажмите «Запустить показ»: появятся четыре запроса с новыми случайными ключами.</div></div>
+<section class="details" id="details"><div class="detail-top"><div><h2 id="detail-title"></h2><div class="meta" id="detail-meta"></div></div><span class="badge" id="policy"></span></div><div class="key"><span class="key-label">ИСХОДНЫЙ API-КЛЮЧ · ТЕСТОВОЕ ЗНАЧЕНИЕ</span><code id="key"></code></div><div class="fingerprint" id="fingerprint"></div><div class="meta" id="validation"></div><div class="bodies"><div><div class="body-label">Запрос — сохранённый промпт</div><pre id="request"></pre></div><div><div class="body-label">Ответ — сохранённые байты</div><pre id="response"></pre></div></div></section>
+<div class="foot"><div id="platform"></div><div id="database"></div><div>«Не наш» означает отсутствие в демосписке разрешённых ключей. Валидность у провайдера не проверяется. Только синтетические записи; AI-провайдеры не вызываются. Лимит тела — 1 МиБ; усечение отмечается в БД.</div></div>
+</main>
+<script>
+const el = id => document.getElementById(id);
+let records = [], selected = null, wasRunning = false;
+const policyLabel = r => ({allowed: 'Наш', denied: 'Не наш'})[r.validation.authorization] || (r.validation.reason === 'validation_pending' ? 'Проверяется' : 'Не определён');
+function pretty(value) {
+  try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
+}
+function select(id) {
+  selected = id;
+  const r = records.find(x => x.event_id === id);
+  if (!r) return;
+  el('details').classList.add('open');
+  el('detail-title').textContent = r.model;
+  el('detail-meta').textContent = `${r.endpoint_host}:${r.endpoint_port} · ${r.process.executable || 'клиент'} · PID ${r.pid ?? 'не определён'} · flow ${r.flow_id}`;
+  el('key').textContent = r.secret;
+  el('fingerprint').textContent = r.fingerprint;
+  el('policy').textContent = policyLabel(r);
+  el('policy').className = `badge ${r.validation.authorization}`;
+  el('validation').textContent = `Результат отдельного валидатора: ${r.validation.authorization} · ${r.validation.reason}`;
+  el('request').textContent = pretty(r.request_body);
+  el('response').textContent = pretty(r.response_body);
+  for (const row of el('rows').children) row.classList.toggle('selected', row.dataset.id === id);
+}
+function render(data) {
+  if (wasRunning && !data.job.running) selected = null;
+  wasRunning = data.job.running;
+  records = data.records;
+  el('total').textContent = records.length;
+  el('clients').textContent = new Set(records.map(r => r.pid).filter(Boolean)).size;
+  el('https').textContent = records.filter(r => r.model.startsWith('stand-db-smoke-https-')).length;
+  el('allowed').textContent = records.filter(r => r.validation.authorization === 'allowed').length;
+  el('denied').textContent = records.filter(r => r.validation.authorization === 'denied').length;
+  el('empty').hidden = records.length > 0;
+  el('platform').textContent = data.platform;
+  el('database').textContent = `SQLite: ${data.database}`;
+  el('message').textContent = data.job.message;
+  el('message').classList.remove('error');
+  el('run').disabled = data.job.running;
+  el('dot').style.background = '#64e5aa';
+  el('rows').replaceChildren();
+  for (const r of records) {
+    const row = document.createElement('tr');
+    row.dataset.id = r.event_id;
+    const tls = r.model.startsWith('stand-db-smoke-https-');
+    const values = [new Date(r.timestamp).toLocaleTimeString('ru-RU'), tls ? 'HTTPS' : 'HTTP', `${r.process.name || 'Python'} / ${r.pid ?? '?'}`, r.model, policyLabel(r), String(r.status_code)];
+    values.forEach((value, i) => {
+      const cell = document.createElement('td');
+      cell.textContent = value;
+      if (i === 3) cell.className = 'model';
+      if ([1, 4, 5].includes(i)) {
+        const badge = document.createElement('span');
+        badge.className = i === 4 ? `badge ${r.validation.authorization}` : 'badge';
+        badge.textContent = value;
+        cell.replaceChildren(badge);
+      }
+      row.append(cell);
+    });
+    row.addEventListener('click', () => select(r.event_id));
+    el('rows').append(row);
+  }
+  if (records.length) select(selected && records.some(r => r.event_id === selected) ? selected : records[0].event_id);
+}
+async function refresh() {
+  try {
+    const response = await fetch('/api/state', {cache: 'no-store'});
+    if (!response.ok) throw Error();
+    render(await response.json());
+  } catch {
+    el('message').textContent = 'Нет связи с демонстрационным сервером';
+    el('message').classList.add('error');
+    el('dot').style.background = '#ec9494';
+  }
+}
+el('run').addEventListener('click', async () => {
+  el('run').disabled = true;
+  selected = null;
+  wasRunning = true;
+  try {
+    const response = await fetch('/api/run', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (!response.ok && response.status !== 409) throw Error();
+    await refresh();
+  } catch {
+    el('message').textContent = 'Не удалось запустить показ';
+    el('run').disabled = false;
+  }
+});
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body></html>

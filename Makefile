@@ -1,4 +1,4 @@
-.PHONY: check test lint build check-vm probe-linux
+.PHONY: check test lint build check-vm probe-linux demo-vm
 
 check: lint test
 test:
@@ -12,3 +12,5 @@ check-vm:
 	sh scripts/check-vm.sh
 probe-linux:
 	sh scripts/probe-linux-vm.sh
+demo-vm:
+	sh scripts/demo-vm.sh

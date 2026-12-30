@@ -1,0 +1,20 @@
+[Unit]
+Description=Watchtower Linux VM demo viewer
+Requires=watchtower.service watchtower-demo-validator.service
+After=watchtower.service watchtower-demo-validator.service
+
+[Service]
+Type=simple
+User=watchtower
+Group=watchtower
+WorkingDirectory=/var/lib/watchtower
+ExecStart=/opt/watchtower/venv/bin/python -m watchtower.demo
+Restart=on-failure
+RestartSec=3
+UMask=0077
+PrivateTmp=true
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

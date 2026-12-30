@@ -273,6 +273,16 @@ configuration, SQL queries and installation commands.
 
 ### Demo on the Linux test stand
 
+For an interactive demonstration in a local Linux VM on Mac, run `make demo-vm`, then
+open **http://127.0.0.1:8765**. Each button press sends four HTTP/HTTPS requests from a
+new client with random fake API keys. A separate demo validator compares their HMACs
+with its registry; the viewer shows **«Наш» / «Не наш»**, PID, plaintext test key,
+prompt and response read from SQLite. Provider validity remains unverified. The demo
+uses only local synthetic AI servers and monitors rather than blocks requests.
+Enter the guest with `limactl shell watchtower`; show processes with
+`ps -eo pid,ppid,user,comm,args --forest`. See the [Linux VM guide](docs/linux-vm.md#live-demonstration)
+for startup, services, test isolation and the demo registry's limits.
+
 Run these commands as root on the deployed stand. The smoke script creates disposable
 HTTP/HTTPS AI servers, sends fake keys and synthetic prompts, and verifies the stored
 keys, prompts and responses through SQL. It leaves the test rows available for showing.

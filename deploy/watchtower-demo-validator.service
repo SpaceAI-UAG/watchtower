@@ -1,0 +1,18 @@
+[Unit]
+Description=Watchtower synthetic demo key registry
+
+[Service]
+Type=simple
+User=watchtower
+Group=watchtower
+WorkingDirectory=/var/lib/watchtower
+ExecStart=/opt/watchtower/venv/bin/python -m watchtower.demo_validator
+Restart=on-failure
+RestartSec=3
+UMask=0077
+PrivateTmp=true
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
